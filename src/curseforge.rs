@@ -18,12 +18,28 @@ const JAVA_GAME_ID: i64 = 432;
 const BEDROCK_GAME_ID: i64 = 78022;
 
 /// Store kinds and the CurseForge class names that match them.
-pub fn kinds(edition: Edition) -> &'static [(&'static str, &'static str, &'static [&'static str])] {
+type Kind = (&'static str, &'static str, &'static [&'static str]);
+const PLUGIN: Kind = ("plugin", "Plugins", &["bukkit plugins", "plugins"]);
+const DATAPACK: Kind = ("datapack", "Data packs", &["data packs", "datapacks"]);
+const MOD: Kind = ("mod", "Mods", &["mods"]);
+
+/// CurseForge kinds for a server, by its type.
+pub fn kinds_for(cfg: &ServerConfig) -> Vec<Kind> {
+    use crate::flavors::Addons;
+    match cfg.edition {
+        Edition::Bedrock => kinds(Edition::Bedrock).to_vec(),
+        Edition::Java => match crate::flavors::addons(&cfg.flavor) {
+            Addons::Plugins => vec![PLUGIN, DATAPACK],
+            Addons::Mods => vec![MOD, DATAPACK],
+            Addons::Vanilla => vec![DATAPACK],
+            Addons::Proxy | Addons::None => vec![],
+        },
+    }
+}
+
+pub fn kinds(edition: Edition) -> &'static [Kind] {
     match edition {
-        Edition::Java => &[
-            ("plugin", "Plugins", &["bukkit plugins", "plugins"]),
-            ("datapack", "Data packs", &["data packs", "datapacks"]),
-        ],
+        Edition::Java => &[PLUGIN, DATAPACK, MOD],
         Edition::Bedrock => &[
             ("addon", "Add-ons", &["addons", "add-ons"]),
             ("texture", "Texture packs", &["texture packs", "resource packs"]),
@@ -112,7 +128,7 @@ pub fn parse_classes(v: &Value) -> HashMap<String, i64> {
 }
 
 pub fn class_for(edition: Edition, kind: &str, classes: &HashMap<String, i64>) -> Option<i64> {
-    let (_, _, names) = kinds(edition).iter().find(|(k, _, _)| *k == kind).or_else(|| kinds(edition).first())?;
+    let (_, _, names) = kinds(edition).iter().find(|(k, _, _)| *k == kind)?;
     names.iter().find_map(|n| classes.get(*n).copied())
 }
 
@@ -157,6 +173,11 @@ pub async fn search(st: &AppState, cfg: &ServerConfig, q: &str, kind: &str, offs
     );
     if let Some(v) = version_filter(cfg) {
         url.push_str(&format!("&gameVersion={}", urlencoding::encode(&v)));
+        if kind == "mod" {
+            if let Some(l) = crate::flavors::curseforge_loader(&cfg.flavor) {
+                url.push_str(&format!("&modLoaderType={l}"));
+            }
+        }
     }
     let v = get(st, &key, &url).await?;
     let total = v["pagination"]["totalCount"].as_u64().unwrap_or(0).min(10_000);
@@ -177,7 +198,7 @@ pub fn pick_file(v: &Value) -> Result<(String, String), &'static str> {
 }
 
 /// Download the right file for a CurseForge project. Returns (bytes, file name).
-pub async fn download(st: &AppState, cfg: &ServerConfig, mod_id: &str) -> ApiResult<(Vec<u8>, String)> {
+pub async fn download(st: &AppState, cfg: &ServerConfig, mod_id: &str, kind: &str) -> ApiResult<(Vec<u8>, String)> {
     if mod_id.is_empty() || !mod_id.chars().all(|c| c.is_ascii_digit()) {
         return Err(AppError::bad("That isn't a CurseForge project"));
     }
@@ -185,6 +206,11 @@ pub async fn download(st: &AppState, cfg: &ServerConfig, mod_id: &str) -> ApiRes
     let mut url = format!("/v1/mods/{mod_id}/files?pageSize=50");
     if let Some(v) = version_filter(cfg) {
         url.push_str(&format!("&gameVersion={}", urlencoding::encode(&v)));
+        if kind == "mod" {
+            if let Some(l) = crate::flavors::curseforge_loader(&cfg.flavor) {
+                url.push_str(&format!("&modLoaderType={l}"));
+            }
+        }
     }
     let files = get(st, &key, &url).await?;
     let (file_url, name) = match pick_file(&files) {

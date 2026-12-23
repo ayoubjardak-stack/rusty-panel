@@ -120,6 +120,7 @@ function promptBox(title, label, value = "") {
 const routes = [
   [/^#\/login$/, pageLogin],
   [/^#\/setup$/, pageSetup],
+  [/^#\/status$/, pageStatus],
   [/^#\/?$/, pageDashboard],
   [/^#\/dashboard$/, pageDashboard],
   [/^#\/server\/([^/]+)(?:\/(\w+))?$/, pageServer],
@@ -131,7 +132,7 @@ const routes = [
 async function router() {
   clearPage();
   const hash = location.hash || "#/";
-  if (!["#/login", "#/setup"].includes(hash) && !state.me) {
+  if (!["#/login", "#/setup", "#/status"].includes(hash) && !state.me) {
     try {
       const s = await api("GET", "/setup", undefined, { quiet401: true });
       if (s.needs_setup) { location.hash = "#/setup"; return; }
@@ -162,7 +163,9 @@ async function shell(active, html) {
         ${isAdmin() ? `<a href="#/users" class="${active === "users" ? "active" : ""}">&#9786; Users</a>
         <a href="#/settings" class="${active === "settings" ? "active" : ""}">&#9881; Panel settings</a>` : ""}
         <a href="#/account" class="${active === "account" ? "active" : ""}">&#128273; My account</a>
-        <div class="nav-servers"><div class="nav-title">Servers</div>${serverLinks || `<div class="muted small" style="padding:4px 22px">No servers yet</div>`}</div>
+        <div class="nav-servers"><div class="nav-title">Servers</div>
+          ${isAdmin() ? `<a href="#" id="nav-create">&#10133; Create new server</a>` : ""}
+          ${serverLinks || `<div class="muted small" style="padding:4px 22px">No servers yet</div>`}</div>
       </nav>
       <div class="sidebar-foot">Rusty Panel <span id="panel-version"></span></div>
     </aside>
@@ -176,6 +179,7 @@ async function shell(active, html) {
       <main class="content">${html}</main>
     </div>
   </div>`;
+  if ($("#nav-create")) $("#nav-create").onclick = (e) => { e.preventDefault(); createServerModal(); };
   $("#logout").onclick = async () => { await run(() => api("POST", "/logout")); state.me = null; location.hash = "#/login"; };
 }
 
@@ -189,7 +193,7 @@ function authPage(title, sub, button, submit) {
       <label><span>Password</span><input name="password" type="password" autocomplete="${button === "Sign in" ? "current-password" : "new-password"}" required></label>
       ${button !== "Sign in" ? `<label><span>Password again</span><input name="password2" type="password" autocomplete="new-password" required></label>` : ""}
       <button class="btn-primary" style="width:100%;justify-content:center">${esc(button)}</button>
-    </form></div></div>`;
+    </form>${button === "Sign in" ? `<p class="muted small" style="text-align:center;margin:14px 0 0"><a href="#/status">Server status</a></p>` : ""}</div></div>`;
   $("#f").onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -227,13 +231,13 @@ async function pageDashboard() {
       <div class="stat"><div class="label">Host CPU</div><div class="value">${sys.cpu.toFixed(0)}%</div><div class="bar"><div style="width:${Math.min(100, sys.cpu)}%"></div></div></div>
       <div class="stat"><div class="label">Host memory</div><div class="value">${fmtBytes(sys.memory_used)}</div><div class="muted small">of ${fmtBytes(sys.memory_total)}</div><div class="bar"><div style="width:${memPct}%"></div></div></div>
       <div class="stat"><div class="label">Servers</div><div class="value">${sys.servers}</div><div class="muted small">${sys.running} running</div></div>
-      <div class="stat"><div class="label">Players online</div><div class="value">${servers.reduce((n, s) => n + s.players.length, 0)}</div></div>`;
+      <div class="stat"><div class="label">Players online</div><div class="value">${servers.filter((s) => s.count_players).reduce((n, s) => n + s.players.length, 0)}</div></div>`;
     $("#server-table").innerHTML = servers.length ? `<table>
       <thead><tr><th>Name</th><th>Status</th><th>Type</th><th>Players</th><th>CPU</th><th>Memory</th><th>Port</th><th></th></tr></thead>
       <tbody>${servers.map((s) => `<tr>
         <td><a href="#/server/${s.id}"><b>${esc(s.name)}</b></a></td>
         <td>${badge(s.status)}</td>
-        <td><span class="badge ${s.edition}">${esc(s.edition)}</span> <span class="muted">${esc(verLabel(s))}</span></td>
+        <td><span class="badge ${s.edition}">${esc(s.edition)}</span> <span class="muted">${esc(s.flavor_label)} ${esc(s.flavor === "custom" ? "" : s.version)}</span></td>
         <td>${s.players.length}${s.max_players ? " / " + s.max_players : ""}</td>
         <td>${s.status === "running" ? s.cpu.toFixed(0) + "%" : "-"}</td>
         <td>${s.memory_used ? fmtBytes(s.memory_used) : "-"}</td>
@@ -270,30 +274,43 @@ async function createServerModal() {
       <label><span>Name</span><input name="name" required maxlength="60" placeholder="My survival world"></label>
       <div class="form-grid">
         <label><span>Edition</span><select name="edition"><option value="java">Java Edition</option><option value="bedrock">Bedrock Edition</option></select></label>
-        <label id="flavor-wrap"><span>Server type</span><select name="flavor"><option value="paper">Paper (plugins)</option><option value="vanilla">Vanilla</option><option value="custom">Custom jar (upload later)</option></select></label>
+        <label id="flavor-wrap"><span>Server type</span><select name="flavor"></select></label>
         <label><span>Version</span><select name="version"><option value="latest">Latest</option></select></label>
         <label><span>Port</span><input name="port" type="number" min="1024" max="65535" placeholder="Pick for me"></label>
         <label id="mem-wrap"><span>Memory (MB)</span><input name="memory_mb" type="number" min="512" step="256" value="2048"></label>
       </div>
+      <div class="note small" id="flavor-note"></div>
       <div class="note small" id="port-note"></div>
       <label class="check"><input type="checkbox" name="accept_eula" required> <span style="margin:0;color:var(--text)">I accept the <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener">Minecraft EULA</a></span></label>
       <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary" id="cs-go">Create</button></div>
     </form>`);
   const f = $("#cs", m);
+  const { java: flavors } = await api("GET", "/flavors");
+  const groups = [...new Set(flavors.map((x) => x.group))];
+  f.flavor.innerHTML = groups.map((g) => `<optgroup label="${esc(g)}">${flavors.filter((x) => x.group === g).map((x) => `<option value="${x.id}">${esc(x.label)}</option>`).join("")}</optgroup>`).join("");
+  f.flavor.value = "paper";
+  let loadId = 0;
   const loadVersions = async () => {
     const edition = f.edition.value;
+    const fl = flavors.find((x) => x.id === f.flavor.value);
     $("#flavor-wrap", m).style.display = edition === "java" ? "" : "none";
-    $("#mem-wrap", m).style.display = edition === "java" ? "" : "none";
+    $("#mem-wrap", m).style.display = edition === "java" && fl.id !== "pumpkin" ? "" : "none";
+    $("#flavor-note", m).style.display = edition === "java" ? "" : "none";
+    $("#flavor-note", m).className = "note small" + (fl.id === "pumpkin" ? " warn" : "");
+    $("#flavor-note", m).textContent = fl.note;
     $("#port-note", m).innerHTML = edition === "java"
-      ? "Java servers use TCP ports. In Docker, ports 25565 to 25575 are opened for you."
+      ? "Java servers use TCP ports. In Docker, ports 25565 to 25577 are opened for you."
       : "Bedrock servers use UDP ports (the port and the one after it). In Docker, ports 19132 to 19141 are opened for you.";
-    const flavor = edition === "java" ? f.flavor.value : "bedrock";
-    f.version.innerHTML = `<option value="latest">Latest</option>`;
-    if (flavor === "custom" || flavor === "bedrock") return;
+    const flavor = edition === "java" ? fl.id : "bedrock";
+    const my = ++loadId;
+    f.version.innerHTML = flavor === "pumpkin" ? `<option value="latest">Latest release</option><option value="nightly">Nightly build</option>` : `<option value="latest">Latest</option>`;
+    if (["custom", "bedrock", "pumpkin"].includes(flavor)) return;
+    f.version.disabled = true;
     try {
       const v = await api("GET", "/versions/" + flavor);
-      f.version.innerHTML = `<option value="latest">Latest</option>` + v.versions.slice(0, 80).map((x) => `<option>${esc(x)}</option>`).join("");
+      if (my === loadId) f.version.innerHTML = `<option value="latest">Latest</option>` + v.versions.slice(0, 120).map((x) => `<option>${esc(x)}</option>`).join("");
     } catch (e) { toast(e.message, true); }
+    if (my === loadId) f.version.disabled = false;
   };
   f.edition.onchange = loadVersions; f.flavor.onchange = loadVersions;
   loadVersions();
@@ -312,17 +329,17 @@ async function createServerModal() {
 }
 
 // ---------- server page ----------
-const TABS = [["terminal", "Terminal"], ["players", "Players"], ["files", "Files"], ["backups", "Backups"], ["addons", "Add-on store"], ["config", "Config"], ["update", "Update Center"]];
+const TABS = [["terminal", "Terminal"], ["schedule", "Schedule"], ["backups", "Backups"], ["files", "Files"], ["config", "Config"], ["metrics", "Metrics"], ["players", "Players"], ["addons", "Add-on store"], ["update", "Update Center"]];
 
 async function pageServer(id, tab = "terminal") {
   const s = await api("GET", "/servers/" + id);
   await shell(id, `
     <div class="server-head">
       <div><h1>${esc(s.name)} <span id="sv-status">${badge(s.status)}</span></h1>
-        <div class="muted"><span class="badge ${s.edition}">${esc(s.edition)}</span> ${esc(verLabel(s))} &middot; port <span class="mono">${s.port}${s.edition === "bedrock" ? "/udp" : ""}</span></div></div>
+        <div class="muted small mono">ID: ${esc(s.id)}</div></div>
       <div class="row" id="sv-power"></div>
     </div>
-    <div class="stats" id="sv-stats"></div>
+    <div class="card details" id="sv-stats"></div>
     <div class="tabs">${TABS.map(([k, label]) => `<a href="#/server/${id}/${k}" class="${tab === k ? "active" : ""}">${label}</a>`).join("")}</div>
     <div id="tab"></div>`);
   $("#crumb").textContent = "Servers / " + s.name;
@@ -332,16 +349,23 @@ async function pageServer(id, tab = "terminal") {
     syncNavDot(cur);
     $("#sv-power").innerHTML = powerButtons(cur);
     bindPower($("#sv-power"), refresh);
-    $("#sv-stats").innerHTML = `
-      <div class="stat"><div class="label">CPU</div><div class="value">${cur.status === "running" ? cur.cpu.toFixed(0) + "%" : "-"}</div></div>
-      <div class="stat"><div class="label">Memory</div><div class="value">${cur.memory_used ? fmtBytes(cur.memory_used) : "-"}</div>${cur.edition === "java" ? `<div class="muted small">limit ${cur.memory_mb} MB</div>` : ""}</div>
-      <div class="stat"><div class="label">Players</div><div class="value">${cur.players.length}${cur.max_players ? " / " + cur.max_players : ""}</div></div>
-      <div class="stat"><div class="label">Uptime</div><div class="value">${fmtUptime(cur.started_at)}</div></div>`;
+    const on = cur.status === "running" || cur.status === "starting";
+    const statusWord = { running: "Online", starting: "Starting", stopping: "Stopping", installing: "Installing", stopped: "Offline" }[cur.status] || cur.status;
+    $("#sv-stats").innerHTML = `<div class="details-grid">
+      <div><p><b>Server status:</b> <span class="st-${esc(cur.status)}">${esc(statusWord)}</span></p>
+        <p><b>Server started:</b> ${cur.started_at ? esc(fmtDate(cur.started_at)) : "-"}</p>
+        <p><b>Server uptime:</b> ${on ? esc(fmtUptime(cur.started_at)) : "-"}</p></div>
+      <div><p><b>CPU usage:</b> ${on ? cur.cpu.toFixed(1) + " %" : "-"}</p>
+        <p><b>Memory usage:</b> ${cur.memory_used ? fmtBytes(cur.memory_used) : "-"}${cur.edition === "java" && cur.flavor !== "pumpkin" ? ` <span class="muted small">of ${cur.memory_mb} MB</span>` : ""}</p>
+        <p><b>Players:</b> ${cur.players.length}${cur.max_players ? "/" + cur.max_players : ""}</p></div>
+      <div><p><b>Version:</b> ${esc(cur.flavor === "custom" ? "custom jar" : cur.version)}</p>
+        <p><b>Server type:</b> <span class="accent-text">${esc(cur.edition)}-${esc(cur.flavor)}</span> <span class="muted small">(${esc(cur.flavor_label)})</span></p>
+        <p><b>Port:</b> <span class="mono">${cur.port}${cur.edition === "bedrock" ? "/udp" : ""}</span></p></div></div>`;
     return cur;
   };
   await refresh();
   every(3000, () => refresh().catch(() => {}));
-  const tabs = { terminal: tabTerminal, players: tabPlayers, files: tabFiles, backups: tabBackups, addons: tabAddons, config: tabConfig, update: tabUpdate };
+  const tabs = { terminal: tabTerminal, players: tabPlayers, files: tabFiles, backups: tabBackups, addons: tabAddons, config: tabConfig, update: tabUpdate, schedule: tabSchedule, metrics: tabMetrics };
   await (tabs[tab] || tabTerminal)(s);
 }
 
@@ -523,9 +547,15 @@ async function tabBackups(s) {
 async function tabAddons(s) {
   const java = s.edition === "java";
   const { sources } = await api("GET", `/servers/${s.id}/addons/sources`);
+  if (!sources.length) {
+    $("#tab").innerHTML = `<div class="card"><h2>Add-on store</h2><div class="note">${s.flavor === "pumpkin"
+      ? "Pumpkin can't run Java plugins or mods from the store yet. Its own plugins go in the plugins folder in Files."
+      : "This server type has no add-ons in the store."}</div></div>`;
+    return;
+  }
   $("#tab").innerHTML = `
     <div class="card"><div class="card-head"><h2>Installed</h2>
-      <label class="btn btn-sm" style="margin:0">Upload ${java ? ".jar / .zip" : ".mcaddon / .mcpack / .mcworld"}<input type="file" id="a-up" multiple hidden accept="${java ? ".jar,.zip" : ".mcaddon,.mcpack,.mcworld,.zip"}"></label></div>
+      <label class="btn btn-sm" style="margin:0">Upload ${java ? (s.addons === "mods" ? "mod .jar / .zip" : ".jar / .zip") : ".mcaddon / .mcpack / .mcworld"}<input type="file" id="a-up" multiple hidden accept="${java ? ".jar,.zip" : ".mcaddon,.mcpack,.mcworld,.zip"}"></label></div>
       <div id="installed"><div class="spinner"></div></div></div>
     <div class="card"><div class="card-head"><h2>Add-on store</h2>
       <form class="row" id="search" style="flex:1;max-width:720px">
@@ -548,7 +578,7 @@ async function tabAddons(s) {
     const src = sources.find((x) => x.id === f.source.value);
     f.kind.innerHTML = src.kinds.map((k) => `<option value="${k.id}">${esc(k.label)}</option>`).join("");
     f.kind.style.display = src.kinds.length > 1 ? "" : "none";
-    f.q.placeholder = src.id === "modrinth" ? "Search plugins, like WorldEdit or EssentialsX" : src.id === "catalog" ? "Search the catalog" : "Search CurseForge";
+    f.q.placeholder = src.id === "modrinth" ? (s.addons === "mods" ? "Search mods, like Sodium or JEI" : "Search plugins, like WorldEdit or EssentialsX") : src.id === "catalog" ? "Search the catalog" : "Search CurseForge";
     $("#source-note").innerHTML = src.ready ? notes[src.id] || ""
       : `<div class="note warn">CurseForge needs an API key. ${isAdmin() ? `Add it in <a href="#/settings">Panel settings</a>.` : "Ask an admin to add it in Panel settings."}</div>`;
     $("#results").innerHTML = ""; $("#more").innerHTML = "";
@@ -604,17 +634,18 @@ async function tabUpdate(s) {
   const java = s.edition === "java";
   const canDownload = s.flavor !== "custom";
   let versions = [];
-  if (s.flavor === "vanilla" || s.flavor === "paper") { try { versions = (await api("GET", "/versions/" + s.flavor)).versions; } catch (e) { toast(e.message, true); } }
+  if (s.flavor === "pumpkin") versions = ["nightly"];
+  else if (java && canDownload) { try { versions = (await api("GET", "/versions/" + s.flavor)).versions; } catch (e) { toast(e.message, true); } }
   $("#tab").innerHTML = `
     <div class="card"><h2>Installed</h2>
-      <div class="kv"><div><span>Edition</span>${esc(s.edition)}</div><div><span>Type</span>${esc(s.flavor)}</div><div><span>Version</span>${esc(s.version)}</div></div></div>
+      <div class="kv"><div><span>Edition</span>${esc(s.edition)}</div><div><span>Type</span>${esc(s.flavor_label)}</div><div><span>Version</span>${esc(s.flavor === "custom" ? "your own jar" : s.version)}</div></div></div>
     ${canDownload ? `<div class="card"><h2>${java ? "Change version" : "Get the newest Bedrock server"}</h2>
       <p class="muted small">Rusty Panel downloads the server for you. Worlds and settings stay. Stop the server and make a backup first.${java ? " Going back to an older version can break a world." : ""}</p>
       <div class="row">${versions.length ? `<select id="upd-v" style="width:auto"><option value="latest">Latest</option>${versions.slice(0, 120).map((v) => `<option ${v === s.version ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>` : ""}
       <button class="btn-yellow" id="upd">${java ? "Install this version" : "Download and install latest"}</button></div></div>` : ""}
     <div class="card"><h2>Upload server files yourself</h2>
       <p class="muted small">${java
-        ? "Upload a server .jar (for example Fabric, Forge, Purpur or any jar you trust). It's saved as server.jar."
+        ? (s.flavor === "pumpkin" ? "Pumpkin is a program, not a jar, so it can only be installed with the button above." : "Upload a server .jar you trust. It's saved as server.jar.")
         : `If the download doesn't work, get the <b>Ubuntu (Linux)</b> server zip from <a href="https://www.minecraft.net/en-us/download/server/bedrock" target="_blank" rel="noopener">minecraft.net</a> and upload it here. Your worlds, server.properties, allowlist and permissions are kept.`}</p>
       <label class="btn btn-primary" style="margin:0">Choose ${java ? ".jar" : ".zip"} file<input type="file" id="upd-file" hidden accept="${java ? ".jar" : ".zip"}"></label>
       <span class="muted small" id="upd-msg"></span></div>`;
@@ -636,34 +667,67 @@ async function tabUpdate(s) {
 async function tabConfig(s) {
   const java = s.edition === "java";
   const props = (await api("GET", `/servers/${s.id}/properties`)).properties;
+  const usesProps = !["pumpkin", "velocity"].includes(s.flavor);
+  const toggle = (name, label, on) => `<label class="switch-row"><input type="checkbox" name="${name}" ${on ? "checked" : ""}><span class="switch"></span>${esc(label)}</label>`;
+  const field = (name, label, help, value, attrs = "") => `<label><span><b>${esc(label)}</b> &nbsp;${esc(help)}</span><input name="${name}" value="${esc(value)}" ${attrs}></label>`;
   $("#tab").innerHTML = `
-    <div class="card"><h2>Panel settings</h2>
-      <form id="cfg"><div class="form-grid">
-        <label><span>Name</span><input name="name" value="${esc(s.name)}" maxlength="60"></label>
-        <label><span>Port${java ? "" : " (UDP; the next port is used for IPv6)"}</span><input name="port" type="number" min="1024" max="65535" value="${s.port}"></label>
-        ${java ? `<label><span>Memory (MB)</span><input name="memory_mb" type="number" min="512" step="256" value="${s.memory_mb}"></label>
-        <label><span>Extra Java arguments</span><input name="java_args" value="${esc(s.java_args)}" placeholder="-XX:+UseG1GC"></label>` : ""}
+    <div class="card"><h2>Server settings</h2>
+      <div class="note small mono">Server folder: ${esc("data/servers/" + s.id)}</div>
+      <form id="cfg">
+      <div class="form-grid">
+        ${field("name", "Name", "", s.name, 'maxlength="60"')}
+        ${field("port", "Port", java ? "TCP" : "UDP, the next port is used for IPv6", s.port, 'type="number" min="1024" max="65535"')}
+        ${java && s.flavor !== "pumpkin" ? field("memory_mb", "Memory (MB)", "", s.memory_mb, 'type="number" min="512" step="256"') + field("java_args", "Extra Java arguments", "", s.java_args, 'placeholder="-XX:+UseG1GC"') : ""}
       </div>
-      <label class="check"><input type="checkbox" name="auto_start" ${s.auto_start ? "checked" : ""}> <span style="margin:0;color:var(--text)">Start this server when the panel starts</span></label>
-      <button class="btn-primary">Save</button> <span class="muted small">Port and memory changes apply at the next start.</span></form></div>
-    <div class="card"><div class="card-head"><h2>server.properties</h2><div class="row"><button class="btn-sm" id="p-add">Add setting</button><button class="btn-primary btn-sm" id="p-save">Save</button></div></div>
+      ${java && s.flavor !== "pumpkin" ? `<label><span><b>Java version</b> &nbsp;- Auto picks the Java this Minecraft version needs and downloads it the first time</span>
+        <select name="java_version">
+          <option value="auto">Auto${s.java_auto ? " (Java " + s.java_auto + ")" : " (the panel's Java)"}</option>
+          ${[25, 21, 17, 11, 8].map((v) => `<option value="${v}">Java ${v}${s.java_system === v ? " (comes with the panel)" : ""}</option>`).join("")}
+          <option value="system">The panel's own Java${s.java_system ? " (Java " + s.java_system + ")" : ""}</option>
+        </select></label>` : ""}
+      ${field("exec_command", "Server execution command", "- what is started. Leave empty to use Rusty Panel's command shown in grey.", s.exec_command, `placeholder="${esc(s.default_command || "")}" class="mono" ${isAdmin() ? "" : "disabled title='Only admins can change this'"}`)}
+      ${field("stop_command", "Server stop command", "- typed into the console to stop the server", s.stop_command, 'class="mono"')}
+      <div class="form-grid">
+        ${field("autostart_delay", "Autostart delay", "- seconds to wait when starting with the panel", s.autostart_delay, 'type="number" min="0" max="3600"')}
+        ${field("shutdown_timeout", "Shutdown timeout", "- seconds to wait after the stop command before the process is ended", s.shutdown_timeout, 'type="number" min="5" max="3600"')}
+        ${field("ignored_exit_codes", "Ignored crash exit codes", "- codes that count as a normal stop, with commas", s.ignored_exit_codes, 'class="mono"')}
+        ${field("log_days", "Remove old logs after", "- days to keep files in logs/ (0 keeps them)", s.log_days, 'type="number" min="0" max="3650"')}
+      </div>
+      ${toggle("auto_start", "Server auto start (when the panel starts)", s.auto_start)}
+      ${toggle("crash_detection", "Server crash detection (restart it when it crashes)", s.crash_detection)}
+      ${toggle("count_players", "Include server in total player count", s.count_players)}
+      ${toggle("show_on_status", "Show on public status page", s.show_on_status)}
+      <div class="row" style="margin-top:12px"><button class="btn-primary">Save</button> <span class="muted small">Changes apply at the next start. The public status page is at <a href="#/status">#/status</a>.</span></div>
+      </form></div>
+    ${usesProps ? `<div class="card"><div class="card-head"><h2>server.properties</h2><div class="row"><button class="btn-sm" id="p-add">Add setting</button><button class="btn-primary btn-sm" id="p-save">Save</button></div></div>
       ${props.length ? "" : `<div class="muted small">The server writes this file the first time it starts.</div>`}
-      <div class="table-wrap"><table><tbody id="props">${props.map(([k, v]) => propRow(k, v)).join("")}</tbody></table></div></div>
+      <div class="table-wrap"><table><tbody id="props">${props.map(([k, v]) => propRow(k, v)).join("")}</tbody></table></div></div>`
+      : `<div class="card"><h2>Settings file</h2><p class="muted small">${s.flavor === "pumpkin" ? "Pumpkin keeps its settings in pumpkin.toml" : "Velocity keeps its settings in velocity.toml"}. Open it in Files to change it. Rusty Panel sets the port for you.</p></div>`}
     ${isAdmin() ? `<div class="card" style="border-color:rgba(224,85,97,.4)"><h2>Delete server</h2>
       <p class="muted small">Deletes the server and its files. Backups are kept unless you tick the box.</p>
       <label class="check"><input type="checkbox" id="del-b"> <span style="margin:0;color:var(--text)">Also delete its backups</span></label>
       <button class="btn-red" id="del">Delete this server</button></div>` : ""}`;
+  if ($("#cfg").java_version) $("#cfg").java_version.value = s.java_version || "auto";
   $("#cfg").onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
-    const body = { name: f.name.value, port: Number(f.port.value), auto_start: f.auto_start.checked };
-    if (java) { body.memory_mb = Number(f.memory_mb.value); body.java_args = f.java_args.value; }
+    const num = (n) => Number(f[n].value) || 0;
+    const body = {
+      name: f.name.value, port: num("port"), stop_command: f.stop_command.value,
+      autostart_delay: num("autostart_delay"), shutdown_timeout: num("shutdown_timeout") || 60,
+      ignored_exit_codes: f.ignored_exit_codes.value, log_days: num("log_days"),
+      auto_start: f.auto_start.checked, crash_detection: f.crash_detection.checked,
+      count_players: f.count_players.checked, show_on_status: f.show_on_status.checked,
+    };
+    if (isAdmin()) body.exec_command = f.exec_command.value;
+    if (f.java_version) body.java_version = f.java_version.value;
+    if (f.memory_mb) { body.memory_mb = num("memory_mb"); body.java_args = f.java_args.value; }
     if (await run(() => api("PUT", "/servers/" + s.id, body), "Saved")) pageServer(s.id, "config");
   };
   const bindRows = () => $$("[data-prm]").forEach((b) => (b.onclick = () => b.closest("tr").remove()));
   bindRows();
-  $("#p-add").onclick = () => { $("#props").insertAdjacentHTML("beforeend", propRow("", "")); bindRows(); };
-  $("#p-save").onclick = async () => {
+  if ($("#p-add")) $("#p-add").onclick = () => { $("#props").insertAdjacentHTML("beforeend", propRow("", "")); bindRows(); };
+  if ($("#p-save")) $("#p-save").onclick = async () => {
     const pairs = $$("#props tr").map((tr) => [$("input.k", tr).value.trim(), $("input.v", tr).value]).filter(([k]) => k);
     await run(() => api("PUT", `/servers/${s.id}/properties`, { properties: pairs }), "Saved. Restart the server to use the new settings.");
   };
@@ -672,6 +736,113 @@ async function tabConfig(s) {
     if (await run(() => api("DELETE", `/servers/${s.id}?delete_backups=${$("#del-b").checked}`), "Server deleted")) location.hash = "#/dashboard";
   };
 }
+
+// ---------- schedules ----------
+const ACTIONS = { restart: "Restart", start: "Start", stop: "Stop", command: "Send command", backup: "Back up" };
+const fmtEvery = (j) => `Every ${j.every} ${j.every === 1 ? j.unit.replace(/s$/, "") : j.unit}`;
+
+async function tabSchedule(s) {
+  const { schedules } = await api("GET", `/servers/${s.id}/schedules`);
+  $("#tab").innerHTML = `<div class="card"><div class="card-head"><h2>Scheduled tasks</h2><button class="btn-primary" id="j-new">+ Create new schedule</button></div>
+    ${schedules.length ? `<div class="table-wrap"><table><thead><tr><th>Enabled</th><th>Name</th><th>Action</th><th>Command</th><th>Interval</th><th>Next run</th><th></th></tr></thead><tbody>
+    ${schedules.map((j) => `<tr><td><label class="switch-row" style="margin:0"><input type="checkbox" data-en="${j.id}" ${j.enabled ? "checked" : ""}><span class="switch"></span></label></td>
+      <td><b>${esc(j.name)}</b></td><td>${esc(ACTIONS[j.action] || j.action)}</td><td class="mono small">${esc(j.action === "command" ? j.command : "-")}</td>
+      <td>${esc(fmtEvery(j))}</td><td class="muted">${j.enabled ? esc(fmtDate(j.next_run)) : "Off"}</td>
+      <td class="actions"><button class="btn-sm" data-runj="${j.id}">Run now</button> <button class="btn-sm" data-edj="${j.id}">Edit</button> <button class="btn-sm btn-red" data-delj="${j.id}" data-name="${esc(j.name)}">Delete</button></td></tr>`).join("")}
+    </tbody></table></div>` : `<div class="empty">No schedules yet. A schedule can restart the server every few hours, make backups or send commands.</div>`}</div>`;
+  const reload = () => tabSchedule(s);
+  $("#j-new").onclick = () => scheduleModal(s, null, reload);
+  $$("[data-edj]").forEach((b) => (b.onclick = () => scheduleModal(s, schedules.find((j) => j.id === b.dataset.edj), reload)));
+  $$("[data-en]").forEach((c) => (c.onchange = async () => {
+    const j = schedules.find((x) => x.id === c.dataset.en);
+    await run(() => api("PUT", `/servers/${s.id}/schedules/${j.id}`, { ...j, enabled: c.checked }), c.checked ? "Schedule on" : "Schedule off"); reload();
+  }));
+  $$("[data-runj]").forEach((b) => (b.onclick = async () => { await run(() => api("POST", `/servers/${s.id}/schedules/${b.dataset.runj}/run`), "Started. Watch the Terminal tab."); }));
+  $$("[data-delj]").forEach((b) => (b.onclick = async () => {
+    if (!(await confirmBox("Delete " + b.dataset.name + "?", "The schedule stops and is removed.", "Delete"))) return;
+    await run(() => api("DELETE", `/servers/${s.id}/schedules/${b.dataset.delj}`), "Deleted"); reload();
+  }));
+}
+
+function scheduleModal(s, j, after) {
+  const toLocal = (t) => { const d = new Date(t * 1000); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+  const m = modal(`<h2>${j ? "Edit schedule" : "New schedule"}</h2><form id="jf">
+    <label><span>Name</span><input name="name" maxlength="60" required value="${esc(j ? j.name : "")}" placeholder="Nightly restart"></label>
+    <div class="form-grid">
+      <label><span>Action</span><select name="action">${Object.entries(ACTIONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
+      <label><span>Every</span><input name="every" type="number" min="1" max="10000" value="${j ? j.every : 8}" required></label>
+      <label><span>Unit</span><select name="unit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option></select></label>
+    </div>
+    <label id="cmd-wrap"><span>Command (one per line)</span><textarea name="command" rows="3" class="mono" placeholder="say Restart in 5 minutes">${esc(j ? j.command : "")}</textarea></label>
+    <label><span>First run (optional)</span><input name="first_run" type="datetime-local" value="${j && j.enabled ? toLocal(j.next_run) : ""}"></label>
+    <label class="check"><input type="checkbox" name="enabled" ${!j || j.enabled ? "checked" : ""}> <span style="margin:0;color:var(--text)">On</span></label>
+    <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary">${j ? "Save" : "Create"}</button></div></form>`);
+  const f = $("#jf", m);
+  f.action.value = j ? j.action : "restart";
+  f.unit.value = j ? j.unit : "hours";
+  const showCmd = () => ($("#cmd-wrap", m).style.display = f.action.value === "command" ? "" : "none");
+  f.action.onchange = showCmd; showCmd();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const body = { name: f.name.value, action: f.action.value, command: f.command.value, every: Number(f.every.value), unit: f.unit.value, enabled: f.enabled.checked };
+    if (f.first_run.value) body.first_run = Math.floor(new Date(f.first_run.value).getTime() / 1000);
+    const ok = j ? await run(() => api("PUT", `/servers/${s.id}/schedules/${j.id}`, body), "Saved") : await run(() => api("POST", `/servers/${s.id}/schedules`, body), "Schedule created");
+    if (ok) { closeModal(); after(); }
+  };
+}
+
+// ---------- metrics ----------
+function lineChart(points, { unit = "", max = null, fmt = (v) => v.toFixed(0) } = {}) {
+  const W = 640, H = 180, P = 34;
+  if (points.length < 2) return `<div class="empty small">Not enough data yet. Rusty Panel records every 30 seconds while the server runs.</div>`;
+  const t0 = points[0][0], t1 = points[points.length - 1][0];
+  const top = Math.max(max ?? 0, ...points.map((p) => p[1])) || 1;
+  const x = (t) => P + ((t - t0) / Math.max(1, t1 - t0)) * (W - P - 8);
+  const y = (v) => H - 20 - (v / top) * (H - 34);
+  const path = points.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ");
+  const area = `${path} L${x(t1).toFixed(1)},${H - 20} L${x(t0).toFixed(1)},${H - 20} Z`;
+  const time = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">
+    ${[0, 0.5, 1].map((f) => `<line x1="${P}" x2="${W - 8}" y1="${y(top * f)}" y2="${y(top * f)}" class="grid-line"/><text x="${P - 6}" y="${y(top * f) + 4}" text-anchor="end" class="axis">${esc(fmt(top * f))}${unit}</text>`).join("")}
+    <path d="${area}" class="chart-area"/><path d="${path}" class="chart-line"/>
+    <text x="${P}" y="${H - 4}" class="axis">${time(t0)}</text><text x="${W - 8}" y="${H - 4}" text-anchor="end" class="axis">${time(t1)}</text></svg>`;
+}
+
+async function tabMetrics(s) {
+  await drawMetrics(s, 1);
+  every(30000, () => { if ($("#m-hours")) drawMetrics(s, Number($("#m-hours").value)).catch(() => {}); });
+}
+
+async function drawMetrics(s, hours) {
+  const r = await api("GET", `/servers/${s.id}/metrics?hours=${hours}`);
+  const pts = (k) => r.samples.map((x) => [x.t, x[k]]);
+  const last = r.samples[r.samples.length - 1];
+  $("#tab").innerHTML = `<div class="card"><div class="card-head"><h2>Metrics</h2>
+      <select id="m-hours" style="width:auto"><option value="1">Last hour</option><option value="6">Last 6 hours</option><option value="24">Last 24 hours</option></select></div>
+      <p class="muted small">Recorded every 30 seconds while the server runs. History starts again when the panel restarts.</p>
+      <div class="charts">
+        <div><h3>CPU ${last ? `<span class="muted">${last.cpu.toFixed(1)}%</span>` : ""}</h3>${lineChart(pts("cpu"), { unit: "%", max: 100 })}</div>
+        <div><h3>Memory ${last ? `<span class="muted">${fmtBytes(last.mem)}</span>` : ""}</h3>${lineChart(r.samples.map((x) => [x.t, x.mem / 1048576]), { unit: " MB" })}</div>
+        <div><h3>Players ${last ? `<span class="muted">${last.players}</span>` : ""}</h3>${lineChart(pts("players"), { max: 1, fmt: (v) => v.toFixed(v < 2 ? 1 : 0) })}</div>
+      </div></div>`;
+  $("#m-hours").value = String(hours);
+  $("#m-hours").onchange = (e) => drawMetrics(s, Number(e.target.value));
+}
+
+// ---------- public status page ----------
+async function pageStatus() {
+  const r = await api("GET", "/status", undefined, { quiet401: true });
+  $("#app").innerHTML = `<div class="center-page"><div style="width:100%;max-width:760px">
+    <div class="brand" style="justify-content:center">${brandHtml()}</div>
+    <div class="card"><h2>Server status</h2>
+    ${r.servers.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Players</th><th>Version</th><th>Port</th></tr></thead><tbody>
+      ${r.servers.map((x) => `<tr><td><b>${esc(x.name)}</b> <span class="badge ${x.edition}">${esc(x.edition)}</span></td><td>${badge(x.status === "running" ? "running" : x.status)}</td>
+      <td>${x.players}${x.max_players ? "/" + x.max_players : ""}</td><td>${esc(x.version)}</td><td class="mono">${x.port}${x.edition === "bedrock" ? "/udp" : ""}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">No servers are shown here yet. An admin can turn this on in each server's Config.</div>`}
+    </div><p class="muted small" style="text-align:center"><a href="#/login">Sign in</a></p></div></div>`;
+  setTimeout(() => { if (location.hash === "#/status") pageStatus(); }, 15000);
+}
+
 const propRow = (k, v) => `<tr><td style="width:40%"><input class="k mono" value="${esc(k)}" ${k === "server-port" ? "disabled title='Set the port in Panel settings'" : ""}></td>
   <td><input class="v mono" value="${esc(v)}" ${k === "server-port" ? "disabled" : ""}></td><td class="actions"><button class="btn-sm" data-prm title="Remove from the list (the file keeps it)">&times;</button></td></tr>`;
 

@@ -45,6 +45,116 @@ pub struct ServerConfig {
     #[serde(default)]
     pub auto_start: bool,
     pub created: i64,
+    /// Command that starts the server. Empty means Rusty Panel picks it for the server type.
+    #[serde(default)]
+    pub exec_command: String,
+    /// Typed into the console to stop the server.
+    #[serde(default = "default_stop")]
+    pub stop_command: String,
+    /// Seconds to wait before starting with the panel.
+    #[serde(default)]
+    pub autostart_delay: u32,
+    /// Seconds to wait after the stop command before the process is killed.
+    #[serde(default = "default_timeout")]
+    pub shutdown_timeout: u32,
+    /// Exit codes that count as a normal stop, comma separated.
+    #[serde(default = "default_ignored")]
+    pub ignored_exit_codes: String,
+    /// Delete files in logs/ older than this many days. 0 keeps them.
+    #[serde(default)]
+    pub log_days: u32,
+    /// Restart the server when it crashes.
+    #[serde(default = "yes")]
+    pub crash_detection: bool,
+    /// Count this server's players in the dashboard total.
+    #[serde(default = "yes")]
+    pub count_players: bool,
+    /// Show this server on the public status page.
+    #[serde(default)]
+    pub show_on_status: bool,
+    #[serde(default)]
+    pub schedules: Vec<Schedule>,
+    /// "auto" (pick by Minecraft version), "system", or a major version like "21".
+    #[serde(default = "default_java")]
+    pub java_version: String,
+}
+
+fn default_java() -> String {
+    "auto".into()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Schedule {
+    pub id: String,
+    pub name: String,
+    /// start | stop | restart | command | backup
+    pub action: String,
+    #[serde(default)]
+    pub command: String,
+    pub every: u32,
+    /// minutes | hours | days
+    pub unit: String,
+    pub enabled: bool,
+    /// Unix time of the next run.
+    pub next_run: i64,
+    #[serde(default)]
+    pub last_run: Option<i64>,
+}
+
+impl Schedule {
+    pub fn interval_secs(&self) -> i64 {
+        let mult = match self.unit.as_str() {
+            "minutes" => 60,
+            "days" => 86400,
+            _ => 3600,
+        };
+        self.every.max(1) as i64 * mult
+    }
+}
+
+fn default_stop() -> String {
+    "stop".into()
+}
+fn default_timeout() -> u32 {
+    60
+}
+fn default_ignored() -> String {
+    "0".into()
+}
+fn yes() -> bool {
+    true
+}
+
+impl ServerConfig {
+    pub fn new(name: String, edition: Edition, flavor: String, version: String, port: u16, memory_mb: u32) -> Self {
+        ServerConfig {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            edition,
+            flavor,
+            version,
+            port,
+            memory_mb,
+            java_args: String::new(),
+            auto_start: false,
+            created: chrono::Utc::now().timestamp(),
+            exec_command: String::new(),
+            stop_command: default_stop(),
+            autostart_delay: 0,
+            shutdown_timeout: default_timeout(),
+            ignored_exit_codes: default_ignored(),
+            log_days: 0,
+            crash_detection: true,
+            count_players: true,
+            show_on_status: false,
+            schedules: vec![],
+            java_version: default_java(),
+        }
+    }
+
+    pub fn ignored_codes(&self) -> Vec<i32> {
+        self.ignored_exit_codes.split(',').filter_map(|c| c.trim().parse().ok()).collect()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

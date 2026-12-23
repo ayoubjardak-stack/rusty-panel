@@ -33,6 +33,8 @@ pub struct Runtime {
     pub players: Mutex<BTreeSet<String>>,
     pub started_at: Mutex<Option<i64>>,
     edition: Mutex<Edition>,
+    /// Set when the panel asked the server to stop, so the exit isn't taken for a crash.
+    stop_requested: std::sync::atomic::AtomicBool,
 }
 
 impl Runtime {
@@ -48,6 +50,7 @@ impl Runtime {
             players: Mutex::new(BTreeSet::new()),
             started_at: Mutex::new(None),
             edition: Mutex::new(edition),
+            stop_requested: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -101,6 +104,7 @@ impl Runtime {
     }
 
     pub fn kill(&self) {
+        self.stop_requested.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(tx) = self.kill_tx.lock().unwrap().as_ref() {
             let _ = tx.try_send(());
         }
@@ -153,12 +157,20 @@ fn valid_name(n: &str) -> Option<String> {
     }
 }
 
+/// A server that exited on its own: (server id, exit code).
+pub type CrashEvent = (String, Option<i32>);
+
 #[derive(Default)]
 pub struct Manager {
     runtimes: Mutex<HashMap<String, Arc<Runtime>>>,
+    crash_tx: Mutex<Option<mpsc::UnboundedSender<CrashEvent>>>,
 }
 
 impl Manager {
+    pub fn set_crash_sender(&self, tx: mpsc::UnboundedSender<CrashEvent>) {
+        *self.crash_tx.lock().unwrap() = Some(tx);
+    }
+
     pub fn get(&self, cfg: &ServerConfig) -> Arc<Runtime> {
         let mut map = self.runtimes.lock().unwrap();
         let rt = map.entry(cfg.id.clone()).or_insert_with(|| Arc::new(Runtime::new(cfg.edition))).clone();
@@ -188,7 +200,10 @@ impl Manager {
             *st = Status::Starting;
         }
         let _ = rt.tx.send("\u{1}status:starting".into());
-        match spawn(cfg, dir, rt.clone()).await {
+        rt.stop_requested.store(false, std::sync::atomic::Ordering::SeqCst);
+        let crash_tx = self.crash_tx.lock().unwrap().clone();
+        let java = if cfg.edition == Edition::Java && cfg.flavor != "pumpkin" { crate::java::resolve(cfg, &rt).await } else { java_bin() };
+        match spawn(cfg, dir, rt.clone(), crash_tx, &java).await {
             Ok(()) => Ok(()),
             Err(e) => {
                 rt.push(format!("[Rusty Panel] Could not start: {e}"));
@@ -199,16 +214,20 @@ impl Manager {
     }
 
     /// Ask the server to stop, and kill it if it hasn't stopped after the timeout.
-    pub async fn stop(&self, cfg: &ServerConfig, timeout: Duration) -> Result<(), String> {
+    /// Uses the server's own stop command and shutdown timeout unless `timeout` is given.
+    pub async fn stop(&self, cfg: &ServerConfig, timeout: Option<Duration>) -> Result<(), String> {
         let rt = self.get(cfg);
         match rt.status() {
             Status::Stopped => return Ok(()),
             Status::Installing => return Err("The server is still installing".into()),
             _ => {}
         }
+        let timeout = timeout.unwrap_or(Duration::from_secs(cfg.shutdown_timeout.clamp(5, 3600) as u64));
+        rt.stop_requested.store(true, std::sync::atomic::Ordering::SeqCst);
         rt.set_status(Status::Stopping);
         rt.push("[Rusty Panel] Stopping the server...");
-        if rt.send_command("stop").await.is_err() {
+        let stop_cmd = if cfg.stop_command.trim().is_empty() { "stop" } else { cfg.stop_command.trim() };
+        if rt.send_command(stop_cmd).await.is_err() {
             rt.kill();
         }
         let deadline = tokio::time::Instant::now() + timeout;
@@ -229,45 +248,132 @@ pub fn java_bin() -> String {
     std::env::var("JAVA_BIN").unwrap_or_else(|_| "java".into())
 }
 
-fn build_command(cfg: &ServerConfig, dir: &Path) -> Result<Command, String> {
-    let mut cmd = match cfg.edition {
-        Edition::Java => {
-            if !dir.join("server.jar").exists() {
-                return Err("server.jar is missing. Install the server or upload a jar in Files.".into());
+/// Split a command line into words, keeping "quoted parts" together.
+pub fn split_command(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut has = false;
+    for c in line.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                has = true;
             }
-            let mut c = Command::new(java_bin());
-            for a in cfg.java_args.split_whitespace() {
-                c.arg(a);
+            (None, c) if c.is_whitespace() => {
+                if has || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    has = false;
+                }
             }
-            c.arg(format!("-Xms{}M", cfg.memory_mb.min(1024)));
-            c.arg(format!("-Xmx{}M", cfg.memory_mb));
-            c.args(["-jar", "server.jar", "nogui"]);
-            c
+            (None, c) => cur.push(c),
         }
+    }
+    if has || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The program and arguments Rusty Panel uses for this server type when no command is set.
+pub fn default_launch(cfg: &ServerConfig, dir: &Path) -> Result<Vec<String>, String> {
+    match cfg.edition {
         Edition::Bedrock => {
-            let exe: PathBuf = if cfg!(windows) { dir.join("bedrock_server.exe") } else { dir.join("bedrock_server") };
-            if !exe.exists() {
-                return Err("The Bedrock server files are missing. Install the server first.".into());
+            let exe = if cfg!(windows) { "bedrock_server.exe" } else { "bedrock_server" };
+            if !dir.join(exe).exists() {
+                return Err("The Bedrock server files are missing. Install them in Update Center.".into());
             }
-            let mut c = Command::new(exe);
-            c.env("LD_LIBRARY_PATH", dir);
-            c
+            Ok(vec![if cfg!(windows) { exe.to_string() } else { format!("./{exe}") }])
         }
-    };
+        Edition::Java if cfg.flavor == "pumpkin" => {
+            let exe = crate::flavors::pumpkin_exe(dir);
+            if !exe.exists() {
+                return Err("The Pumpkin program is missing. Install it in Update Center.".into());
+            }
+            Ok(vec![if cfg!(windows) { "pumpkin.exe".into() } else { "./pumpkin".into() }])
+        }
+        Edition::Java => {
+            let mut args = vec![java_bin()];
+            args.extend(split_command(&cfg.java_args));
+            args.push(format!("-Xms{}M", cfg.memory_mb.min(1024)));
+            args.push(format!("-Xmx{}M", cfg.memory_mb));
+            if let Some(file) = crate::flavors::modloader_args_file(dir, &cfg.flavor) {
+                if dir.join("user_jvm_args.txt").exists() {
+                    args.push("@user_jvm_args.txt".into());
+                }
+                args.push(format!("@{file}"));
+            } else {
+                let jar = if cfg.flavor == "quilt" && dir.join("quilt-server-launch.jar").exists() { "quilt-server-launch.jar" } else { "server.jar" };
+                if !dir.join(jar).exists() {
+                    return Err("server.jar is missing. Install the server or upload a jar in Update Center.".into());
+                }
+                args.push("-jar".into());
+                args.push(jar.into());
+            }
+            if cfg.flavor != "velocity" {
+                args.push("nogui".into());
+            }
+            Ok(args)
+        }
+    }
+}
+
+/// The command shown in Config, as the panel would run it.
+pub fn launch_line(cfg: &ServerConfig, dir: &Path) -> String {
+    if !cfg.exec_command.trim().is_empty() {
+        return cfg.exec_command.trim().to_string();
+    }
+    match default_launch(cfg, dir) {
+        Ok(a) => a.iter().map(|x| if x.contains(' ') { format!("\"{x}\"") } else { x.clone() }).collect::<Vec<_>>().join(" "),
+        Err(_) => String::new(),
+    }
+}
+
+fn build_command(cfg: &ServerConfig, dir: &Path, java: &str) -> Result<Command, String> {
+    let args = if cfg.exec_command.trim().is_empty() { default_launch(cfg, dir)? } else { split_command(&cfg.exec_command) };
+    let (program, rest) = args.split_first().ok_or("The start command is empty")?;
+    // "java" in the command means the Java this server needs.
+    let program = if program == "java" || *program == java_bin() { java } else { program.as_str() };
+    // A program like ./bedrock_server is found in the server folder.
+    let program_path = if program.starts_with("./") || program.starts_with(".\\") { dir.join(&program[2..]) } else { PathBuf::from(program) };
+    let mut cmd = Command::new(program_path);
+    cmd.args(rest);
+    if cfg.edition == Edition::Java {
+        rt_note_java(&mut cmd, java);
+    }
+    if cfg.edition == Edition::Bedrock {
+        cmd.env("LD_LIBRARY_PATH", dir);
+    }
     cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     Ok(cmd)
 }
 
-async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>) -> Result<(), String> {
-    // Keep the port in server.properties in step with the panel's setting.
-    let props = dir.join("server.properties");
-    let mut pairs = vec![("server-port", cfg.port.to_string())];
-    if cfg.edition == Edition::Bedrock {
-        pairs.push(("server-portv6", (cfg.port as u32 + 1).min(65535).to_string()));
+async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Option<mpsc::UnboundedSender<CrashEvent>>, java: &str) -> Result<(), String> {
+    // Keep the port in the server's own settings in step with the panel's setting.
+    match (cfg.edition, cfg.flavor.as_str()) {
+        (Edition::Java, "pumpkin") => {
+            crate::flavors::set_toml_address(&dir.join("pumpkin.toml"), "networking.java", "address", cfg.port).map_err(|e| e.to_string())?;
+        }
+        (Edition::Java, "velocity") => {
+            // Velocity writes velocity.toml on its first start; after that the panel keeps its port.
+            if dir.join("velocity.toml").exists() {
+                crate::flavors::set_toml_address(&dir.join("velocity.toml"), "", "bind", cfg.port).map_err(|e| e.to_string())?;
+            } else {
+                rt.push("[Rusty Panel] Velocity uses port 25577 on its first start. Restart it once and it will use the panel's port.");
+            }
+        }
+        _ => {
+            let mut pairs = vec![("server-port", cfg.port.to_string())];
+            if cfg.edition == Edition::Bedrock {
+                pairs.push(("server-portv6", (cfg.port as u32 + 1).min(65535).to_string()));
+            }
+            set_properties(&dir.join("server.properties"), &pairs).map_err(|e| e.to_string())?;
+        }
     }
-    set_properties(&props, &pairs).map_err(|e| e.to_string())?;
 
-    let mut child = build_command(cfg, dir)?.spawn().map_err(|e| format!("{e}"))?;
+    let mut child = build_command(cfg, dir, java)?.spawn().map_err(|e| format!("{e}"))?;
     rt.players.lock().unwrap().clear();
     *rt.pid.lock().unwrap() = child.id();
     *rt.started_at.lock().unwrap() = Some(chrono::Utc::now().timestamp());
@@ -277,7 +383,7 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>) -> Result<(), S
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let ready_markers: &[&str] = match cfg.edition {
-        Edition::Java => &["Done (", "For help, type \"help\""],
+        Edition::Java => &["Done (", "For help, type \"help\"", "Started server", "Server started", "Listening on", "listening on"],
         Edition::Bedrock => &["Server started."],
     };
     let ready_markers: Vec<String> = ready_markers.iter().map(|s| s.to_string()).collect();
@@ -301,9 +407,19 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>) -> Result<(), S
         }
     });
 
+    // If a server never prints a line the panel knows, call it running after a while anyway.
+    let r4 = rt.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        if r4.status() == Status::Starting {
+            r4.set_status(Status::Running);
+        }
+    });
+
     let (kill_tx, mut kill_rx) = mpsc::channel::<()>(1);
     *rt.kill_tx.lock().unwrap() = Some(kill_tx);
     let r3 = rt.clone();
+    let server_id = cfg.id.clone();
     tokio::spawn(async move {
         let code = tokio::select! {
             res = child.wait() => res.ok().and_then(|s| s.code()),
@@ -321,9 +437,30 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>) -> Result<(), S
             Some(c) => r3.push(format!("[Rusty Panel] Server stopped (exit code {c}).")),
             None => r3.push("[Rusty Panel] Server stopped."),
         }
+        let asked = r3.stop_requested.swap(false, std::sync::atomic::Ordering::SeqCst);
         r3.set_status(Status::Stopped);
+        if !asked {
+            if let Some(tx) = crash_tx {
+                let _ = tx.send((server_id, code));
+            }
+        }
     });
     Ok(())
+}
+
+/// Put the chosen Java first on PATH, so tools a server starts use the same Java.
+fn rt_note_java(cmd: &mut Command, java: &str) {
+    if let Some(bin) = Path::new(java).parent().filter(|p| !p.as_os_str().is_empty()) {
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![bin.to_path_buf()];
+        paths.extend(std::env::split_paths(&old));
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("PATH", joined);
+        }
+        if let Some(home) = bin.parent() {
+            cmd.env("JAVA_HOME", home);
+        }
+    }
 }
 
 /// Set keys in a server.properties file, keeping every other line as it was.
@@ -387,6 +524,28 @@ mod tests {
             names(parse_player_line("[2026-12-23 10:00:00:000 INFO] Player disconnected: Ayub, xuid: 2535, pfid: x", Edition::Bedrock)),
             ("left".into(), "Ayub".into())
         );
+    }
+
+    #[test]
+    fn command_splitting_and_launch() {
+        assert_eq!(split_command(r#"java -Xmx2G -jar "my server.jar" nogui"#), vec!["java", "-Xmx2G", "-jar", "my server.jar", "nogui"]);
+        assert_eq!(split_command("  ./bedrock_server  "), vec!["./bedrock_server"]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = ServerConfig::new("s".into(), Edition::Java, "forge".into(), "1.20.1".into(), 25565, 4096);
+        assert!(default_launch(&cfg, dir.path()).is_err());
+        let lib = dir.path().join("libraries/net/minecraftforge/forge/1.20.1-47.2.0");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join(if cfg!(windows) { "win_args.txt" } else { "unix_args.txt" }), "x").unwrap();
+        std::fs::write(dir.path().join("user_jvm_args.txt"), "# x").unwrap();
+        let a = default_launch(&cfg, dir.path()).unwrap();
+        assert!(a.contains(&"@user_jvm_args.txt".to_string()) && a.iter().any(|x| x.starts_with("@libraries/net/minecraftforge/forge/1.20.1-47.2.0/")), "{a:?}");
+        assert_eq!(a.last().unwrap(), "nogui");
+        cfg.flavor = "velocity".into();
+        std::fs::write(dir.path().join("server.jar"), "x").unwrap();
+        let v = default_launch(&cfg, dir.path()).unwrap();
+        assert_eq!(&v[v.len() - 2..], &["-jar".to_string(), "server.jar".to_string()]);
+        cfg.exec_command = "java -jar other.jar".into();
+        assert_eq!(launch_line(&cfg, dir.path()), "java -jar other.jar");
     }
 
     #[test]

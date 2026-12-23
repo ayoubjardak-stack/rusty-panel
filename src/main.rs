@@ -3,11 +3,14 @@
 mod addons;
 mod api;
 mod auth;
+mod background;
 mod backups;
 mod curseforge;
 mod error;
 mod files;
+mod flavors;
 mod install;
+mod java;
 mod runtime;
 mod store;
 
@@ -29,6 +32,7 @@ pub struct Inner {
     pub manager: runtime::Manager,
     pub http: reqwest::Client,
     pub curseforge: curseforge::Cache,
+    pub metrics: Mutex<std::collections::HashMap<String, std::collections::VecDeque<background::Sample>>>,
     sys: Mutex<sysinfo::System>,
 }
 
@@ -79,6 +83,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/setup", get(auth::setup_status).post(auth::setup))
         .route("/appearance", get(api::appearance))
+        .route("/status", get(api::public_status))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
@@ -88,9 +93,14 @@ pub fn router(state: AppState) -> Router {
         .route("/system", get(api::system))
         .route("/settings", get(api::get_settings).put(api::put_settings))
         .route("/versions/{flavor}", get(api::versions))
+        .route("/flavors", get(api::flavors))
         .route("/servers", get(api::list_servers).post(api::create_server))
         .route("/servers/{id}", get(api::get_server).put(api::update_server).delete(api::delete_server))
         .route("/servers/{id}/power", post(api::power))
+        .route("/servers/{id}/metrics", get(api::metrics))
+        .route("/servers/{id}/schedules", get(api::list_schedules).post(api::create_schedule))
+        .route("/servers/{id}/schedules/{sid}", put(api::update_schedule).delete(api::delete_schedule))
+        .route("/servers/{id}/schedules/{sid}/run", post(api::run_schedule))
         .route("/servers/{id}/command", post(api::command))
         .route("/servers/{id}/reinstall", post(api::reinstall))
         .route("/servers/{id}/install-upload", post(api::install_upload))
@@ -132,13 +142,16 @@ pub fn build_state(data_dir: PathBuf) -> store::anyhow_lite::Result<AppState> {
     let _ = std::fs::remove_dir_all(data_dir.join("tmp"));
     std::fs::create_dir_all(data_dir.join("tmp"))?;
     let store = store::Store::open(&data_dir.join("panel.json"))?;
+    let http = install::client();
+    java::init(&data_dir, http.clone());
     Ok(AppState(Arc::new(Inner {
         data_dir,
         store,
         sessions: auth::Sessions::default(),
         manager: runtime::Manager::default(),
-        http: install::client(),
+        http,
         curseforge: curseforge::Cache::default(),
+        metrics: Mutex::new(Default::default()),
         sys: Mutex::new(sysinfo::System::new()),
     })))
 }
@@ -156,12 +169,20 @@ async fn main() {
         }
     };
 
-    // Start servers that are set to start with the panel.
+    let (crash_tx, crash_rx) = tokio::sync::mpsc::unbounded_channel();
+    state.manager.set_crash_sender(crash_tx);
+    background::start(state.clone(), crash_rx);
+
+    // Start servers that are set to start with the panel, each after its own delay.
     for cfg in state.store.read(|d| d.servers.clone()).into_iter().filter(|s| s.auto_start) {
-        let dir = state.server_dir(&cfg.id);
-        if let Err(e) = state.manager.start(&cfg, &dir).await {
-            tracing::warn!("auto-start of {} failed: {e}", cfg.name);
-        }
+        let st = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(cfg.autostart_delay as u64)).await;
+            let dir = st.server_dir(&cfg.id);
+            if let Err(e) = st.manager.start(&cfg, &dir).await {
+                tracing::warn!("auto-start of {} failed: {e}", cfg.name);
+            }
+        });
     }
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
@@ -173,7 +194,7 @@ async fn main() {
             shutdown_signal().await;
             tracing::info!("Stopping all servers before exit...");
             let servers = shutdown_state.store.read(|d| d.servers.clone());
-            let stops = servers.iter().map(|cfg| shutdown_state.manager.stop(cfg, Duration::from_secs(45)));
+            let stops = servers.iter().map(|cfg| shutdown_state.manager.stop(cfg, Some(Duration::from_secs(45))));
             futures_util::future::join_all(stops).await;
         })
         .await

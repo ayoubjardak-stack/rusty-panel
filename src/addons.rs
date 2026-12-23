@@ -25,9 +25,22 @@ pub fn github_api() -> String {
 
 /// Which Modrinth loaders fit a Java server flavor.
 fn loaders_for(flavor: &str) -> Vec<&'static str> {
-    match flavor {
-        "paper" | "custom" => vec!["paper", "spigot", "bukkit", "purpur"],
-        _ => vec![],
+    crate::flavors::modrinth_loaders(flavor).to_vec()
+}
+
+fn is_modded(flavor: &str) -> bool {
+    crate::flavors::addons(flavor) == crate::flavors::Addons::Mods
+}
+
+/// Store kinds for a Java server type: (id, label).
+fn java_kinds(flavor: &str) -> Vec<(&'static str, &'static str)> {
+    use crate::flavors::Addons;
+    match crate::flavors::addons(flavor) {
+        Addons::Plugins => vec![("plugin", "Plugins"), ("datapack", "Data packs")],
+        Addons::Mods => vec![("mod", "Mods"), ("datapack", "Data packs")],
+        Addons::Proxy => vec![("plugin", "Proxy plugins")],
+        Addons::Vanilla => vec![("datapack", "Data packs")],
+        Addons::None => vec![],
     }
 }
 
@@ -36,7 +49,11 @@ pub fn modrinth_search_url(query: &str, kind: &str, cfg: &ServerConfig, offset: 
     if kind == "datapack" {
         facets.push(vec!["project_type:datapack".into()]);
     } else {
-        facets.push(vec!["project_type:plugin".into(), "project_type:mod".into()]);
+        if kind == "mod" {
+            facets.push(vec!["project_type:mod".into()]);
+        } else {
+            facets.push(vec!["project_type:plugin".into(), "project_type:mod".into()]);
+        }
         let l = loaders_for(&cfg.flavor);
         if !l.is_empty() {
             facets.push(l.iter().map(|x| format!("categories:{x}")).collect());
@@ -105,12 +122,19 @@ fn safe_file_name(name: &str) -> Option<String> {
 }
 
 fn java_target_dir(dir: &Path, kind: &str) -> PathBuf {
-    if kind == "datapack" {
-        let level = property(&dir.join("server.properties"), "level-name").unwrap_or_else(|| "world".into());
-        dir.join(level).join("datapacks")
-    } else {
-        dir.join("plugins")
+    match kind {
+        "datapack" => {
+            let level = property(&dir.join("server.properties"), "level-name").unwrap_or_else(|| "world".into());
+            dir.join(level).join("datapacks")
+        }
+        "mod" => dir.join("mods"),
+        _ => dir.join("plugins"),
     }
+}
+
+/// Where a .jar add-on goes for this server type.
+fn jar_kind(flavor: &str) -> &'static str {
+    if is_modded(flavor) { "mod" } else { "plugin" }
 }
 
 // ---------- Bedrock packs ----------
@@ -328,17 +352,17 @@ pub struct Installed {
 const RESTART: &str = "Restart the server to load it.";
 
 /// Put a downloaded add-on file where it belongs on the server.
-pub fn install_file(dir: &Path, edition: Edition, kind: &str, name: &str, bytes: &[u8]) -> Result<Installed> {
+pub fn install_file(dir: &Path, edition: Edition, flavor: &str, kind: &str, name: &str, bytes: &[u8]) -> Result<Installed> {
     let fname = safe_file_name(name).ok_or("Bad file name")?;
     let lower = fname.to_lowercase();
     match edition {
         Edition::Java => {
             let target = if lower.ends_with(".jar") && kind != "datapack" {
-                dir.join("plugins")
+                java_target_dir(dir, jar_kind(flavor))
             } else if lower.ends_with(".zip") {
                 java_target_dir(dir, "datapack")
             } else {
-                return Err(format!("{fname} isn't a .jar plugin or a .zip data pack").into());
+                return Err(format!("{fname} isn't a .jar plugin or mod, or a .zip data pack").into());
             };
             std::fs::create_dir_all(&target)?;
             std::fs::write(target.join(&fname), bytes)?;
@@ -398,14 +422,20 @@ pub async fn sources(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
     user.require_server(&id)?;
     let cfg = st.server(&id)?;
     let cf_ready = crate::curseforge::api_key(&st).is_some();
-    let cf_kinds: Vec<Value> = crate::curseforge::kinds(cfg.edition).iter().map(|(k, label, _)| json!({ "id": k, "label": label })).collect();
+    let cf_kinds: Vec<Value> = crate::curseforge::kinds_for(&cfg).iter().map(|(k, label, _)| json!({ "id": k, "label": label })).collect();
     let mut out = Vec::new();
     match cfg.edition {
-        Edition::Java => out.push(json!({ "id": "modrinth", "label": "Modrinth", "ready": true,
-            "kinds": [{ "id": "plugin", "label": "Plugins" }, { "id": "datapack", "label": "Data packs" }] })),
+        Edition::Java => {
+            let kinds: Vec<Value> = java_kinds(&cfg.flavor).into_iter().map(|(k, l)| json!({ "id": k, "label": l })).collect();
+            if !kinds.is_empty() {
+                out.push(json!({ "id": "modrinth", "label": "Modrinth", "ready": true, "kinds": kinds }));
+            }
+        }
         Edition::Bedrock => out.push(json!({ "id": "catalog", "label": "Rusty Panel catalog", "ready": true, "kinds": [{ "id": "addon", "label": "Add-ons" }] })),
     }
-    out.push(json!({ "id": "curseforge", "label": "CurseForge", "ready": cf_ready, "kinds": cf_kinds }));
+    if !cf_kinds.is_empty() {
+        out.push(json!({ "id": "curseforge", "label": "CurseForge", "ready": cf_ready, "kinds": cf_kinds }));
+    }
     Ok(Json(json!({ "sources": out })))
 }
 
@@ -463,11 +493,12 @@ pub async fn install(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
     let dir = st.server_dir(&id);
     let rt = st.manager.get(&cfg);
     if b.source == "curseforge" {
-        let (bytes, name) = crate::curseforge::download(&st, &cfg, &b.id).await?;
+        let (bytes, name) = crate::curseforge::download(&st, &cfg, &b.id, &b.kind).await?;
         let d = dir.clone();
         let edition = cfg.edition;
         let kind = b.kind.clone();
-        let installed = tokio::task::spawn_blocking(move || install_file(&d, edition, &kind, &name, &bytes)).await?.map_err(|e| AppError::bad(e.to_string()))?;
+        let flavor = cfg.flavor.clone();
+        let installed = tokio::task::spawn_blocking(move || install_file(&d, edition, &flavor, &kind, &name, &bytes)).await?.map_err(|e| AppError::bad(e.to_string()))?;
         rt.push(format!("[Rusty Panel] Installed {} from CurseForge. {}", installed.names.join(", "), installed.hint));
         return Ok(Json(json!({ "installed": installed.names, "hint": installed.hint })));
     }
@@ -478,6 +509,7 @@ pub async fn install(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
             }
             let mut url = format!("{}/project/{}/version?", modrinth(), b.id);
             let loaders: Vec<&str> = if b.kind == "datapack" { vec!["datapack"] } else { loaders_for(&cfg.flavor) };
+            let kind = if b.kind == "datapack" { "datapack" } else { jar_kind(&cfg.flavor) };
             if !loaders.is_empty() {
                 url.push_str(&format!("loaders={}&", urlencoding::encode(&serde_json::to_string(&loaders)?)));
             }
@@ -487,7 +519,7 @@ pub async fn install(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
             let versions: Value = st.http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(upstream("Modrinth"))?.json().await.map_err(upstream("Modrinth"))?;
             let (file_url, filename) = pick_modrinth_file(&versions).ok_or_else(|| AppError::bad(format!("No version of that fits {} {}", cfg.flavor, cfg.version)))?;
             let filename = safe_file_name(&filename).ok_or_else(|| AppError::bad("Bad file name"))?;
-            let target = java_target_dir(&dir, &b.kind);
+            let target = java_target_dir(&dir, kind);
             std::fs::create_dir_all(&target)?;
             let bytes = st.http.get(&file_url).send().await.and_then(|r| r.error_for_status()).map_err(upstream("Modrinth"))?.bytes().await.map_err(upstream("Modrinth"))?;
             std::fs::write(target.join(&filename), &bytes)?;
@@ -535,8 +567,9 @@ pub async fn upload(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
             let lower = fname.to_lowercase();
             match cfg.edition {
                 Edition::Java if lower.ends_with(".jar") => {
-                    std::fs::create_dir_all(dir.join("plugins"))?;
-                    std::fs::copy(f, dir.join("plugins").join(&fname))?;
+                    let t = java_target_dir(&dir, jar_kind(&cfg.flavor));
+                    std::fs::create_dir_all(&t)?;
+                    std::fs::copy(f, t.join(&fname))?;
                     names.push(fname);
                 }
                 Edition::Java if lower.ends_with(".zip") => {
@@ -570,11 +603,11 @@ pub async fn installed(State(st): State<AppState>, user: AuthUser, AxPath(id): A
     let items: Vec<Value> = match cfg.edition {
         Edition::Java => {
             let mut v = Vec::new();
-            for (kind, d) in [("plugin", dir.join("plugins")), ("datapack", java_target_dir(&dir, "datapack"))] {
+            for (kind, d) in [("plugin", dir.join("plugins")), ("mod", dir.join("mods")), ("datapack", java_target_dir(&dir, "datapack"))] {
                 if let Ok(rd) = std::fs::read_dir(&d) {
                     for e in rd.flatten() {
                         let n = e.file_name().to_string_lossy().to_string();
-                        if (kind == "plugin" && n.ends_with(".jar")) || (kind == "datapack" && (n.ends_with(".zip") || e.path().is_dir())) {
+                        if (kind != "datapack" && n.ends_with(".jar")) || (kind == "datapack" && (n.ends_with(".zip") || e.path().is_dir())) {
                             v.push(json!({ "id": format!("{kind}:{n}"), "name": n, "kind": kind }));
                         }
                     }
@@ -603,7 +636,7 @@ pub async fn remove(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
         Edition::Java => {
             let (kind, name) = b.id.split_once(':').ok_or_else(|| AppError::bad("Bad add-on id"))?;
             let name = safe_file_name(name).ok_or_else(|| AppError::bad("Bad add-on id"))?;
-            let p = if kind == "datapack" { java_target_dir(&dir, "datapack").join(name) } else { dir.join("plugins").join(name) };
+            let p = java_target_dir(&dir, if kind == "datapack" || kind == "mod" { kind } else { "plugin" }).join(name);
             if p.is_dir() { std::fs::remove_dir_all(p)? } else { std::fs::remove_file(p).map_err(|_| AppError::not_found("Not installed"))? }
         }
         Edition::Bedrock => remove_bedrock_pack(&dir, &b.id).map_err(|e| AppError::bad(e.to_string()))?,
@@ -667,7 +700,7 @@ mod tests {
         assert!(h[0].icon.is_none());
         let vers = json!([{"files":[{"url":"https://cdn/x-src.jar","filename":"x-src.jar","primary":false},{"url":"https://cdn/x.jar","filename":"x.jar","primary":true}]}]);
         assert_eq!(pick_modrinth_file(&vers).unwrap().1, "x.jar");
-        let cfg = ServerConfig { id: "1".into(), name: "s".into(), edition: Edition::Java, flavor: "paper".into(), version: "1.21.4".into(), port: 25565, memory_mb: 2048, java_args: String::new(), auto_start: false, created: 0 };
+        let cfg = ServerConfig::new("s".into(), Edition::Java, "paper".into(), "1.21.4".into(), 25565, 2048);
         let url = modrinth_search_url("world edit", "plugin", &cfg, 0);
         assert!(url.contains("query=world%20edit"));
         assert!(url.contains("versions%3A1.21.4"));
@@ -684,17 +717,19 @@ mod tests {
         w.write_all(b"x").unwrap();
         let world = w.finish().unwrap().into_inner();
         let dir = tempfile::tempdir().unwrap();
-        let r = install_file(dir.path(), Edition::Bedrock, "map", "Sky Island.mcworld", &world).unwrap();
+        let r = install_file(dir.path(), Edition::Bedrock, "bedrock", "map", "Sky Island.mcworld", &world).unwrap();
         assert_eq!(r.names, vec!["Sky_Island"]);
         assert!(dir.path().join("worlds/Sky_Island/db/CURRENT").exists());
-        let r2 = install_file(dir.path(), Edition::Bedrock, "map", "Sky Island.mcworld", &world).unwrap();
+        let r2 = install_file(dir.path(), Edition::Bedrock, "bedrock", "map", "Sky Island.mcworld", &world).unwrap();
         assert_eq!(r2.names, vec!["Sky_Island_2"]);
-        install_file(dir.path(), Edition::Java, "plugin", "Cool.jar", b"jar").unwrap();
+        install_file(dir.path(), Edition::Java, "paper", "plugin", "Cool.jar", b"jar").unwrap();
+        install_file(dir.path(), Edition::Java, "fabric", "mod", "Sodium.jar", b"jar").unwrap();
+        assert!(dir.path().join("mods/Sodium.jar").exists());
         assert!(dir.path().join("plugins/Cool.jar").exists());
-        install_file(dir.path(), Edition::Java, "datapack", "pack.zip", b"zip").unwrap();
+        install_file(dir.path(), Edition::Java, "paper", "datapack", "pack.zip", b"zip").unwrap();
         assert!(dir.path().join("world/datapacks/pack.zip").exists());
-        assert!(install_file(dir.path(), Edition::Java, "plugin", "x.exe", b"").is_err());
-        assert!(install_file(dir.path(), Edition::Java, "plugin", "../evil.jar", b"").map(|r| r.names == vec!["evil.jar"]).unwrap());
+        assert!(install_file(dir.path(), Edition::Java, "paper", "plugin", "x.exe", b"").is_err());
+        assert!(install_file(dir.path(), Edition::Java, "paper", "plugin", "../evil.jar", b"").map(|r| r.names == vec!["evil.jar"]).unwrap());
     }
 
     #[test]

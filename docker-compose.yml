@@ -8,7 +8,7 @@ services:
     platform: linux/amd64
     ports:
       - "8000:8000"                 # the panel: http://localhost:8000
-      - "25565-25575:25565-25575"   # Java servers
+      - "25565-25577:25565-25577"   # Java servers (25577 is Velocity's first-start port)
       - "19132-19141:19132-19141/udp" # Bedrock servers
     volumes:
       - ./data:/data                # servers, backups and panel settings

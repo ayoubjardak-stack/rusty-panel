@@ -11,7 +11,6 @@ use axum::response::Response;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
 
 fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
     let rt = st.manager.get(cfg);
@@ -26,6 +25,13 @@ fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
         "port": cfg.port, "memory_mb": cfg.memory_mb, "java_args": cfg.java_args, "auto_start": cfg.auto_start,
         "created": cfg.created, "status": status, "cpu": cpu, "memory_used": mem, "players": players,
         "max_players": max_players, "started_at": started_at,
+        "exec_command": cfg.exec_command, "default_command": crate::runtime::launch_line(&ServerConfig { exec_command: String::new(), ..cfg.clone() }, &st.server_dir(&cfg.id)),
+        "stop_command": cfg.stop_command, "autostart_delay": cfg.autostart_delay, "shutdown_timeout": cfg.shutdown_timeout,
+        "ignored_exit_codes": cfg.ignored_exit_codes, "log_days": cfg.log_days, "crash_detection": cfg.crash_detection,
+        "count_players": cfg.count_players, "show_on_status": cfg.show_on_status,
+        "addons": crate::flavors::addons(&cfg.flavor),
+        "java_version": cfg.java_version, "java_auto": crate::java::auto(cfg), "java_system": crate::java::system_major(),
+        "flavor_label": crate::flavors::get(&cfg.flavor).map(|f| f.label).unwrap_or(if cfg.edition == Edition::Bedrock { "Bedrock" } else { "Custom" }),
     })
 }
 
@@ -71,9 +77,12 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
         return Err(AppError::bad("Give the server a name of up to 60 characters"));
     }
     let flavor = n.flavor.to_lowercase();
-    match (n.edition, flavor.as_str()) {
-        (Edition::Java, "vanilla" | "paper" | "custom") | (Edition::Bedrock, "bedrock") => {}
-        _ => return Err(AppError::bad("Java servers can be vanilla, paper or custom; Bedrock servers are bedrock")),
+    let ok = match n.edition {
+        Edition::Java => crate::flavors::get(&flavor).is_some(),
+        Edition::Bedrock => flavor == "bedrock",
+    };
+    if !ok {
+        return Err(AppError::bad("Pick a server type from the list"));
     }
     if !n.accept_eula {
         return Err(AppError::bad("You need to accept the Minecraft EULA to run a server"));
@@ -82,26 +91,25 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
     let port = match n.port {
         Some(p) => p,
         None => {
-            let used: Vec<u16> = st.store.read(|d| d.servers.iter().flat_map(|s| [s.port, s.port.saturating_add(1)]).collect());
-            (default_port..default_port + 100).step_by(2).find(|p| !used.contains(p)).unwrap_or(default_port)
+            let used: Vec<u16> = st.store.read(|d| {
+                d.servers.iter().flat_map(|s| if s.edition == Edition::Bedrock { vec![s.port, s.port.saturating_add(1)] } else { vec![s.port] }).collect()
+            });
+            let step = if n.edition == Edition::Java { 1 } else { 2 };
+            (default_port..default_port + 100).step_by(step).find(|p| !used.contains(p)).unwrap_or(default_port)
         }
     };
     check_port(&st, port, None)?;
-    let cfg = ServerConfig {
-        id: uuid::Uuid::new_v4().to_string(),
+    let cfg = ServerConfig::new(
         name,
-        edition: n.edition,
-        flavor: flavor.clone(),
-        version: if n.version.trim().is_empty() { "latest".into() } else { n.version.trim().to_string() },
+        n.edition,
+        flavor.clone(),
+        if n.version.trim().is_empty() { "latest".into() } else { n.version.trim().to_string() },
         port,
-        memory_mb: n.memory_mb.unwrap_or_else(|| st.store.read(|d| d.settings.default_memory_mb)).clamp(512, 65536),
-        java_args: String::new(),
-        auto_start: false,
-        created: chrono::Utc::now().timestamp(),
-    };
+        n.memory_mb.unwrap_or_else(|| st.store.read(|d| d.settings.default_memory_mb)).clamp(512, 65536),
+    );
     let dir = st.server_dir(&cfg.id);
     std::fs::create_dir_all(&dir)?;
-    if cfg.edition == Edition::Java {
+    if cfg.edition == Edition::Java && flavor != "pumpkin" && flavor != "velocity" {
         std::fs::write(dir.join("eula.txt"), "# Accepted in Rusty Panel (https://aka.ms/MinecraftEULA)\neula=true\n")?;
         set_properties(&dir.join("server.properties"), &[("server-port", port.to_string())])?;
     }
@@ -151,6 +159,16 @@ pub struct ServerUpdate {
     memory_mb: Option<u32>,
     java_args: Option<String>,
     auto_start: Option<bool>,
+    exec_command: Option<String>,
+    stop_command: Option<String>,
+    autostart_delay: Option<u32>,
+    shutdown_timeout: Option<u32>,
+    ignored_exit_codes: Option<String>,
+    log_days: Option<u32>,
+    crash_detection: Option<bool>,
+    count_players: Option<bool>,
+    show_on_status: Option<bool>,
+    java_version: Option<String>,
 }
 
 pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(u): Json<ServerUpdate>) -> ApiResult<Json<Value>> {
@@ -160,6 +178,26 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
     }
     if u.java_args.as_deref().map(|a| a.contains("-jar")).unwrap_or(false) {
         return Err(AppError::bad("Java arguments can't include -jar"));
+    }
+    for (what, v) in [("start command", &u.exec_command), ("stop command", &u.stop_command), ("ignored exit codes", &u.ignored_exit_codes)] {
+        if v.as_deref().map(|x| x.contains(['\n', '\r']) || x.len() > 1000).unwrap_or(false) {
+            return Err(AppError::bad(format!("The {what} must be one line")));
+        }
+    }
+    if let Some(codes) = &u.ignored_exit_codes {
+        if codes.split(',').map(str::trim).filter(|c| !c.is_empty()).any(|c| c.parse::<i32>().is_err()) {
+            return Err(AppError::bad("Write ignored exit codes as numbers with commas, like 0, 130"));
+        }
+    }
+    if let Some(j) = &u.java_version {
+        let ok = j == "auto" || j == "system" || j.parse::<u32>().map(|m| crate::java::CHOICES.contains(&m)).unwrap_or(false);
+        if !ok {
+            return Err(AppError::bad("Pick Auto, System or a Java version from the list"));
+        }
+    }
+    // Only admins may change what program the panel runs.
+    if u.exec_command.as_deref().map(|c| !c.trim().is_empty()).unwrap_or(false) {
+        user.require_admin()?;
     }
     let cfg = st.store.write(|d| -> ApiResult<ServerConfig> {
         let s = d.servers.iter_mut().find(|s| s.id == id).ok_or_else(|| AppError::not_found("No such server"))?;
@@ -177,6 +215,36 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
         }
         if let Some(a) = u.auto_start {
             s.auto_start = a;
+        }
+        if let Some(v) = u.exec_command {
+            s.exec_command = v.trim().to_string();
+        }
+        if let Some(v) = u.stop_command {
+            s.stop_command = if v.trim().is_empty() { "stop".into() } else { v.trim().to_string() };
+        }
+        if let Some(v) = u.autostart_delay {
+            s.autostart_delay = v.min(3600);
+        }
+        if let Some(v) = u.shutdown_timeout {
+            s.shutdown_timeout = v.clamp(5, 3600);
+        }
+        if let Some(v) = u.ignored_exit_codes {
+            s.ignored_exit_codes = v.trim().to_string();
+        }
+        if let Some(v) = u.log_days {
+            s.log_days = v.min(3650);
+        }
+        if let Some(v) = u.crash_detection {
+            s.crash_detection = v;
+        }
+        if let Some(v) = u.count_players {
+            s.count_players = v;
+        }
+        if let Some(v) = u.show_on_status {
+            s.show_on_status = v;
+        }
+        if let Some(v) = u.java_version {
+            s.java_version = v;
         }
         Ok(s.clone())
     })??;
@@ -223,9 +291,9 @@ pub async fn power(State(st): State<AppState>, user: AuthUser, Path(id): Path<St
     let dir = st.server_dir(&id);
     match a.action.as_str() {
         "start" => st.manager.start(&cfg, &dir).await.map_err(AppError::bad)?,
-        "stop" => st.manager.stop(&cfg, Duration::from_secs(60)).await.map_err(AppError::bad)?,
+        "stop" => st.manager.stop(&cfg, None).await.map_err(AppError::bad)?,
         "restart" => {
-            st.manager.stop(&cfg, Duration::from_secs(60)).await.map_err(AppError::bad)?;
+            st.manager.stop(&cfg, None).await.map_err(AppError::bad)?;
             st.manager.start(&cfg, &dir).await.map_err(AppError::bad)?;
         }
         "kill" => st.manager.get(&cfg).kill(),
@@ -443,6 +511,10 @@ pub async fn put_properties(State(st): State<AppState>, user: AuthUser, Path(id)
     Ok(Json(json!({ "ok": true })))
 }
 
+pub async fn flavors(_user: AuthUser) -> Json<Value> {
+    Json(json!({ "java": crate::flavors::JAVA }))
+}
+
 pub async fn versions(State(st): State<AppState>, _user: AuthUser, Path(flavor): Path<String>) -> ApiResult<Json<Value>> {
     let v = install::versions(&st.http, &flavor).await.map_err(|e| AppError::bad(format!("Couldn't load versions: {e}")))?;
     Ok(Json(json!({ "versions": v })))
@@ -551,4 +623,154 @@ pub async fn put_settings(State(st): State<AppState>, user: AuthUser, Json(b): J
         d.settings.clone()
     })?;
     Ok(Json(settings_json(&s)))
+}
+
+// ---------- metrics ----------
+
+#[derive(Deserialize)]
+pub struct MetricsQuery {
+    #[serde(default)]
+    hours: Option<u32>,
+}
+
+pub async fn metrics(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<MetricsQuery>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    st.server(&id)?;
+    let since = chrono::Utc::now().timestamp() - q.hours.unwrap_or(1).clamp(1, 24) as i64 * 3600;
+    let samples: Vec<crate::background::Sample> = st.metrics.lock().unwrap().get(&id).map(|v| v.iter().filter(|s| s.t >= since).copied().collect()).unwrap_or_default();
+    Ok(Json(json!({ "samples": samples, "every": crate::background::SAMPLE_EVERY.as_secs() })))
+}
+
+// ---------- schedules ----------
+
+#[derive(Deserialize)]
+pub struct ScheduleBody {
+    name: String,
+    action: String,
+    #[serde(default)]
+    command: String,
+    every: u32,
+    unit: String,
+    #[serde(default = "yes")]
+    enabled: bool,
+    /// First run as unix time; empty means one interval from now.
+    #[serde(default)]
+    first_run: Option<i64>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn check_schedule(b: &ScheduleBody) -> ApiResult<()> {
+    if b.name.trim().is_empty() || b.name.len() > 60 {
+        return Err(AppError::bad("Give the schedule a name of up to 60 characters"));
+    }
+    if !["start", "stop", "restart", "command", "backup"].contains(&b.action.as_str()) {
+        return Err(AppError::bad("Pick what the schedule does"));
+    }
+    if b.action == "command" && b.command.trim().is_empty() {
+        return Err(AppError::bad("Write the command to send"));
+    }
+    if !["minutes", "hours", "days"].contains(&b.unit.as_str()) || b.every == 0 || b.every > 10000 {
+        return Err(AppError::bad("Pick how often it runs"));
+    }
+    if b.unit == "minutes" && b.every < 1 {
+        return Err(AppError::bad("Schedules run at most once a minute"));
+    }
+    Ok(())
+}
+
+pub async fn list_schedules(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    Ok(Json(json!({ "schedules": st.server(&id)?.schedules })))
+}
+
+pub async fn create_schedule(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(b): Json<ScheduleBody>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    check_schedule(&b)?;
+    let mut job = crate::store::Schedule {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: b.name.trim().to_string(),
+        action: b.action,
+        command: b.command.trim().to_string(),
+        every: b.every,
+        unit: b.unit,
+        enabled: b.enabled,
+        next_run: 0,
+        last_run: None,
+    };
+    let now = chrono::Utc::now().timestamp();
+    job.next_run = b.first_run.filter(|t| *t > now).unwrap_or(now + job.interval_secs());
+    let saved = job.clone();
+    st.store.write(|d| -> ApiResult<()> {
+        let s = d.servers.iter_mut().find(|s| s.id == id).ok_or_else(|| AppError::not_found("No such server"))?;
+        if s.schedules.len() >= 50 {
+            return Err(AppError::bad("A server can have up to 50 schedules"));
+        }
+        s.schedules.push(job);
+        Ok(())
+    })??;
+    Ok(Json(json!(saved)))
+}
+
+pub async fn update_schedule(State(st): State<AppState>, user: AuthUser, Path((id, sid)): Path<(String, String)>, Json(b): Json<ScheduleBody>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    check_schedule(&b)?;
+    let now = chrono::Utc::now().timestamp();
+    let job = st.store.write(|d| -> ApiResult<crate::store::Schedule> {
+        let s = d.servers.iter_mut().find(|s| s.id == id).ok_or_else(|| AppError::not_found("No such server"))?;
+        let j = s.schedules.iter_mut().find(|j| j.id == sid).ok_or_else(|| AppError::not_found("No such schedule"))?;
+        let timing_changed = j.every != b.every || j.unit != b.unit || (b.enabled && !j.enabled);
+        j.name = b.name.trim().to_string();
+        j.action = b.action.clone();
+        j.command = b.command.trim().to_string();
+        j.every = b.every;
+        j.unit = b.unit.clone();
+        j.enabled = b.enabled;
+        if let Some(t) = b.first_run.filter(|t| *t > now) {
+            j.next_run = t;
+        } else if timing_changed || j.next_run < now {
+            j.next_run = now + j.interval_secs();
+        }
+        Ok(j.clone())
+    })??;
+    Ok(Json(json!(job)))
+}
+
+pub async fn delete_schedule(State(st): State<AppState>, user: AuthUser, Path((id, sid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    st.store.write(|d| {
+        if let Some(s) = d.servers.iter_mut().find(|s| s.id == id) {
+            s.schedules.retain(|j| j.id != sid);
+        }
+    })?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn run_schedule(State(st): State<AppState>, user: AuthUser, Path((id, sid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let job = st.server(&id)?.schedules.into_iter().find(|j| j.id == sid).ok_or_else(|| AppError::not_found("No such schedule"))?;
+    let st2 = st.clone();
+    tokio::spawn(async move { crate::background::run_job(&st2, &id, &job).await });
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- public status page ----------
+
+/// Servers marked "show on public status page". Open to anyone; shows no player names.
+pub async fn public_status(State(st): State<AppState>) -> Json<Value> {
+    let name = st.store.read(|d| d.settings.panel_name.clone());
+    let servers: Vec<Value> = st
+        .store
+        .read(|d| d.servers.clone())
+        .iter()
+        .filter(|s| s.show_on_status)
+        .map(|s| {
+            let rt = st.manager.get(s);
+            let max = crate::runtime::property(&st.server_dir(&s.id).join("server.properties"), "max-players").and_then(|v| v.trim().parse::<u32>().ok());
+            json!({ "name": s.name, "edition": s.edition, "version": s.version, "status": rt.status(), "players": rt.players.lock().unwrap().len(), "max_players": max, "port": s.port })
+        })
+        .collect();
+    Json(json!({ "panel_name": name, "servers": servers }))
 }

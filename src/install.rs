@@ -1,4 +1,4 @@
-//! Download server software: Vanilla and Paper for Java, Mojang's Bedrock Dedicated Server.
+//! Download server software: Vanilla and Paper for Java (other types are in flavors.rs), Mojang's Bedrock Dedicated Server.
 
 use crate::runtime::{set_properties, Runtime};
 use crate::store::anyhow_lite::Result;
@@ -9,7 +9,9 @@ use std::path::Path;
 use tokio::io::AsyncWriteExt;
 
 pub const MOJANG_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-pub const PAPER_API: &str = "https://fill.papermc.io/v3/projects/paper";
+fn paper_api() -> String {
+    format!("{}/paper", std::env::var("PAPER_API_URL").unwrap_or_else(|_| "https://fill.papermc.io/v3/projects".into()))
+}
 pub const BEDROCK_LINKS: &str = "https://net-secondary.web.minecraft-services.net/api/v1.0/download/links";
 
 pub fn client() -> reqwest::Client {
@@ -34,11 +36,11 @@ pub async fn versions(http: &reqwest::Client, flavor: &str) -> Result<Vec<String
             Ok(parse_mojang_releases(&v))
         }
         "paper" => {
-            let v = get_json(http, PAPER_API).await?;
+            let v = get_json(http, &paper_api()).await?;
             Ok(parse_paper_versions(&v))
         }
         "bedrock" => Ok(vec!["latest".into()]),
-        _ => Ok(vec![]),
+        other => crate::flavors::versions(http, other).await,
     }
 }
 
@@ -50,21 +52,22 @@ pub fn parse_mojang_releases(v: &Value) -> Vec<String> {
 }
 
 pub fn parse_paper_versions(v: &Value) -> Vec<String> {
+    parse_paper_versions_with(v, false)
+}
+
+/// PaperMC's version list. `snapshots` keeps versions like "3.4.0-SNAPSHOT" (Velocity uses those).
+pub fn parse_paper_versions_with(v: &Value, snapshots: bool) -> Vec<String> {
+    let ok = |id: &str| if snapshots { !id.contains("pre") && !id.contains("rc") } else { id.split('.').all(|p| p.parse::<u32>().is_ok()) };
     let mut out: Vec<String> = v["versions"]
         .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x["version"]["id"].as_str().or_else(|| x.as_str()).map(String::from))
-                .filter(|id| !id.contains("pre") && !id.contains("rc"))
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(|x| x["version"]["id"].as_str().or_else(|| x.as_str()).map(String::from)).filter(|id| ok(id)).collect())
         .unwrap_or_default();
     // Fallback for the older shape {"versions": {"1.21": ["1.21.4", ...]}}.
     if out.is_empty() {
         if let Some(map) = v["versions"].as_object() {
             for list in map.values() {
                 if let Some(a) = list.as_array() {
-                    out.extend(a.iter().filter_map(|x| x.as_str().map(String::from)).filter(|id| id.split('.').all(|p| p.parse::<u32>().is_ok())));
+                    out.extend(a.iter().filter_map(|x| x.as_str().map(String::from)).filter(|id| ok(id)));
                 }
             }
             out.sort_by(|a, b| cmp_versions(b, a));
@@ -86,9 +89,9 @@ pub fn pick_paper_build(builds: &Value) -> Option<String> {
     newest(true).or_else(|| newest(false)).and_then(url)
 }
 
-fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    let pa: Vec<u32> = a.split('.').filter_map(|x| x.parse().ok()).collect();
-    let pb: Vec<u32> = b.split('.').filter_map(|x| x.parse().ok()).collect();
+pub fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let num = |s: &str| -> Vec<u32> { s.split(['.', '-']).map_while(|x| x.parse().ok()).collect() };
+    let (pa, pb) = (num(a), num(b));
     pa.cmp(&pb)
 }
 
@@ -118,7 +121,7 @@ async fn java_jar_url(http: &reqwest::Client, flavor: &str, version: &str) -> Re
             } else {
                 version.to_string()
             };
-            let builds = get_json(http, &format!("{PAPER_API}/versions/{version}/builds")).await?;
+            let builds = get_json(http, &format!("{}/versions/{version}/builds", paper_api())).await?;
             let url = pick_paper_build(&builds).ok_or_else(|| format!("Paper {version} has no build to download"))?;
             Ok((url, version))
         }
@@ -149,7 +152,7 @@ fn needs_browser_ua(url: &str) -> bool {
     host.ends_with("minecraft.net")
 }
 
-async fn download_to(http: &reqwest::Client, url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
+pub async fn download_file(http: &reqwest::Client, url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
     match download_reqwest(http, url, dest, rt).await {
         Ok(()) => Ok(()),
         Err(first) => {
@@ -225,9 +228,17 @@ async fn download_curl(url: &str, dest: &Path) -> Result<()> {
 
 /// Install (or update) a Java server jar. Returns the exact version installed.
 pub async fn install_java(http: &reqwest::Client, flavor: &str, version: &str, dir: &Path, port: u16, rt: &Runtime) -> Result<String> {
-    let (url, exact) = java_jar_url(http, flavor, version).await?;
-    rt.push(format!("[Rusty Panel] Downloading {flavor} {exact}..."));
-    download_to(http, &url, &dir.join("server.jar"), rt).await?;
+    let exact = if flavor == "vanilla" || flavor == "paper" {
+        let (url, exact) = java_jar_url(http, flavor, version).await?;
+        rt.push(format!("[Rusty Panel] Downloading {flavor} {exact}..."));
+        download_file(http, &url, &dir.join("server.jar"), rt).await?;
+        exact
+    } else {
+        crate::flavors::install(http, flavor, version, dir, rt).await?
+    };
+    if flavor == "pumpkin" || flavor == "velocity" {
+        return Ok(exact);
+    }
     if !dir.join("server.properties").exists() {
         set_properties(&dir.join("server.properties"), &[("server-port", port.to_string()), ("motd", "A Rusty Panel server".into())])?;
     }
@@ -274,7 +285,7 @@ pub async fn install_bedrock(http: &reqwest::Client, dir: &Path, port: u16, rt: 
     let version = url.rsplit('/').next().unwrap_or("").trim_start_matches("bedrock-server-").trim_end_matches(".zip").to_string();
     rt.push(format!("[Rusty Panel] Downloading Bedrock Dedicated Server {version}..."));
     let zip_path = dir.join("bedrock-download.zip");
-    download_to(http, &url, &zip_path, rt).await?;
+    download_file(http, &url, &zip_path, rt).await?;
     rt.push("[Rusty Panel] Unpacking...");
     let d = dir.to_path_buf();
     tokio::task::spawn_blocking(move || extract_bedrock(&zip_path, &d)).await??;

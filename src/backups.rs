@@ -129,9 +129,18 @@ pub async fn list(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath
 }
 
 pub async fn create(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath<String>) -> ApiResult<Json<serde_json::Value>> {
-    let (cfg, dir) = check(&st, &user, &id)?;
-    let rt = st.manager.get(&cfg);
-    let running = rt.status() == Status::Running;
+    let (cfg, _) = check(&st, &user, &id)?;
+    let name = make_backup(&st, &cfg).await.map_err(AppError::from)?;
+    Ok(Json(serde_json::json!({ "name": name })))
+}
+
+/// Make a backup of a server (used by the Backups tab and by schedules). Returns its file name.
+pub async fn make_backup(st: &AppState, cfg: &crate::store::ServerConfig) -> Result<String, String> {
+    let dir = st.backup_dir(&cfg.id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let rt = st.manager.get(cfg);
+    let saves = !matches!(cfg.flavor.as_str(), "velocity" | "pumpkin");
+    let running = rt.status() == Status::Running && saves;
     if running {
         // Ask the server to write everything to disk first.
         match cfg.edition {
@@ -147,22 +156,22 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
     }
     let name = format!("{}.zip", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
     rt.push(format!("[Rusty Panel] Making backup {name}..."));
-    let src = st.server_dir(&id);
+    let src = st.server_dir(&cfg.id);
     let dest = dir.join(&name);
-    let result = tokio::task::spawn_blocking(move || zip_dir(&src, &dest)).await?;
+    let result = tokio::task::spawn_blocking(move || zip_dir(&src, &dest)).await.map_err(|e| e.to_string())?;
     if running {
         let _ = match cfg.edition {
             Edition::Java => rt.send_command("save-on").await,
             Edition::Bedrock => rt.send_command("save resume").await,
         };
     }
-    result.map_err(|e| AppError::from(e.to_string()))?;
+    result.map_err(|e| e.to_string())?;
     rt.push(format!("[Rusty Panel] Backup {name} is done."));
     let keep = st.store.read(|d| d.settings.max_backups) as usize;
-    for old in prune(&dir, keep)? {
+    for old in prune(&dir, keep).map_err(|e| e.to_string())? {
         rt.push(format!("[Rusty Panel] Deleted old backup {old} (the panel keeps {keep})."));
     }
-    Ok(Json(serde_json::json!({ "name": name })))
+    Ok(name)
 }
 
 pub async fn download(State(st): State<AppState>, user: AuthUser, AxPath((id, name)): AxPath<(String, String)>) -> ApiResult<Response> {
