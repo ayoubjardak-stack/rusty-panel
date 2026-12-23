@@ -132,7 +132,8 @@ fn valid_password(pw: &str) -> ApiResult<()> {
 }
 
 fn session_cookie(token: &str, max_age: u64) -> HeaderValue {
-    HeaderValue::from_str(&format!("{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}")).unwrap()
+    let secure = if crate::tls::enabled() { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!("{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}")).unwrap()
 }
 
 pub async fn setup_status(State(st): State<AppState>) -> Json<serde_json::Value> {

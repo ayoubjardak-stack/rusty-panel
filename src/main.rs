@@ -13,6 +13,7 @@ mod install;
 mod java;
 mod runtime;
 mod store;
+mod tls;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::header;
@@ -92,6 +93,8 @@ pub fn router(state: AppState) -> Router {
         .route("/users/{id}", put(auth::update_user).delete(auth::delete_user))
         .route("/system", get(api::system))
         .route("/settings", get(api::get_settings).put(api::put_settings))
+        .route("/https", get(api::get_https).post(api::put_https))
+        .route("/https/reset", post(api::reset_https))
         .route("/versions/{flavor}", get(api::versions))
         .route("/flavors", get(api::flavors))
         .route("/servers", get(api::list_servers).post(api::create_server))
@@ -246,18 +249,36 @@ async fn main() {
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind the panel port");
-    tracing::info!("Rusty Panel {} is running on http://localhost:{port}", env!("CARGO_PKG_VERSION"));
     let shutdown_state = state.clone();
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            tracing::info!("Stopping all servers before exit...");
-            let servers = shutdown_state.store.read(|d| d.servers.clone());
-            let stops = servers.iter().map(|cfg| shutdown_state.manager.stop(cfg, Some(Duration::from_secs(45))));
-            futures_util::future::join_all(stops).await;
-        })
-        .await
-        .expect("panel server");
+    let shutdown = async move {
+        shutdown_signal().await;
+        tracing::info!("Stopping all servers before exit...");
+        let servers = shutdown_state.store.read(|d| d.servers.clone());
+        let stops = servers.iter().map(|cfg| shutdown_state.manager.stop(cfg, Some(Duration::from_secs(45))));
+        futures_util::future::join_all(stops).await;
+    };
+    let tls = if tls::wanted() {
+        match tls::init(&data_dir) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                tracing::warn!("HTTPS is off because the certificate couldn't be loaded: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let app = router(state);
+    match tls {
+        Some(t) => {
+            tracing::info!("Rusty Panel {} is running on https://localhost:{port}", env!("CARGO_PKG_VERSION"));
+            tls::serve(listener, app, t, shutdown).await;
+        }
+        None => {
+            tracing::info!("Rusty Panel {} is running on http://localhost:{port}", env!("CARGO_PKG_VERSION"));
+            axum::serve(listener, app).with_graceful_shutdown(shutdown).await.expect("panel server");
+        }
+    }
 }
 
 async fn shutdown_signal() {

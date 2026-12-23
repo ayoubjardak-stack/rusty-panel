@@ -845,3 +845,50 @@ pub async fn public_status(State(st): State<AppState>) -> Json<Value> {
         .collect();
     Json(json!({ "panel_name": name, "servers": servers }))
 }
+
+/// HTTPS certificate: which one is used.
+pub async fn get_https(user: AuthUser) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    Ok(Json(match crate::tls::get() {
+        Some(t) => {
+            let mut v = t.info();
+            v["enabled"] = json!(true);
+            v
+        }
+        None => json!({ "enabled": false, "wanted": crate::tls::wanted() }),
+    }))
+}
+
+/// Use the admin's own certificate and key (PEM files). Used at once, no restart.
+pub async fn put_https(user: AuthUser, mut mp: axum::extract::Multipart) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let tls = crate::tls::get().ok_or_else(|| AppError::bad("HTTPS is turned off (RUSTY_HTTPS=off)"))?;
+    let (mut cert, mut key) = (None, None);
+    while let Some(field) = mp.next_field().await.map_err(|e| AppError::bad(e.to_string()))? {
+        let name = field.name().unwrap_or_default().to_string();
+        let bytes = field.bytes().await.map_err(|e| AppError::bad(e.to_string()))?;
+        if bytes.len() > 1_000_000 {
+            return Err(AppError::bad("That file is too big for a certificate"));
+        }
+        match name.as_str() {
+            "cert" => cert = Some(bytes),
+            "key" => key = Some(bytes),
+            _ => {}
+        }
+    }
+    let (Some(cert), Some(key)) = (cert, key) else { return Err(AppError::bad("Pick both the certificate file and the key file")) };
+    tls.install(&cert, &key).map_err(|e| AppError::bad(e.to_string()))?;
+    let mut v = tls.info();
+    v["enabled"] = json!(true);
+    Ok(Json(v))
+}
+
+/// Go back to a new self-signed certificate.
+pub async fn reset_https(user: AuthUser) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let tls = crate::tls::get().ok_or_else(|| AppError::bad("HTTPS is turned off (RUSTY_HTTPS=off)"))?;
+    tls.reset().map_err(|e| AppError::bad(e.to_string()))?;
+    let mut v = tls.info();
+    v["enabled"] = json!(true);
+    Ok(Json(v))
+}

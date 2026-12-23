@@ -28,6 +28,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
   - Bedrock: add-ons, texture packs and maps from CurseForge (the default source), a catalog of add-ons from GitHub releases (admins can add more), and upload of `.mcaddon`, `.mcpack` and `.mcworld` files. Packs are unpacked and turned on for the world automatically.
 - **Update Center**: change the Java version, get the newest Bedrock server, or upload server files yourself (a Bedrock server zip from minecraft.net, or any server jar).
 - **Config**: name, port, memory, Java arguments, start command, stop command, autostart delay, shutdown timeout, ignored crash exit codes, old log cleanup, auto start, crash detection, total player count, public status page and a `server.properties` editor.
+- **HTTPS** like Crafty: a self-signed certificate out of the box, or your own one from Panel settings.
 - **Panel settings**: panel name, dark or light theme, accent colour, memory for new servers, how many backups to keep, the CurseForge key or proxy, and the Bedrock catalog.
 - **Users and logins**: admin and user roles, per-server access for users, password changes. Passwords are stored with Argon2.
 
@@ -41,7 +42,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
    docker compose up -d --build
    ```
 
-4. Open http://localhost:8000 and create your admin account.
+4. Open https://localhost:8000 and create your admin account. The panel makes its own (self-signed) HTTPS certificate, like Crafty, so the browser warns you the first time: choose **Advanced**, then **Continue to localhost**.
 
 Your servers, backups and settings are kept in a Docker volume called `rusty-data`. On Windows this is much faster than a normal folder, so servers install and start quicker. Open and download your files with the panel's **Files** and **Backups** tabs.
 
@@ -119,13 +120,13 @@ Some CurseForge authors only allow downloads on the CurseForge site; for those, 
 - Creating a server asks you to accept the [Minecraft EULA](https://aka.ms/MinecraftEULA).
 - Bedrock add-ons that need experiments (like Beta APIs) only work in a world that had those experiments on when it was made. Make the world in Minecraft with them on, then upload the world folder to `worlds/` in Files.
 - Bedrock catalog entries must be public GitHub repos whose newest release has an `.mcaddon` or `.mcpack` file.
-- The panel serves plain HTTP. If you open it to the internet, put it behind a reverse proxy with HTTPS.
+- The panel uses HTTPS with a self-signed certificate made on the first start. Opening the `http://` address sends you to `https://`. To get rid of the browser warning, add your own certificate (for example from Let's Encrypt) in **Panel settings > HTTPS**; it's used straight away. You can also set `RUSTY_TLS_CERT` and `RUSTY_TLS_KEY` to your own files, or `HTTPS=off` in `.env` for plain HTTP.
 
 ## Development
 
 ```
 cargo test          # unit tests
-cargo run           # panel on http://localhost:8000
+cargo run           # panel on https://localhost:8000 (RUSTY_HTTPS=off for plain HTTP)
 ```
 
 The web pages are plain HTML, CSS and JavaScript in `web/`, built into the binary. The API lives under `/api`.

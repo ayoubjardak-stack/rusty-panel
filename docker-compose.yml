@@ -9,7 +9,7 @@ services:
     # Ports opened on your PC, like Crafty does. To change them, copy .env.example to .env
     # and edit it (for example to run next to Crafty), then run: docker compose up -d
     ports:
-      - "${PANEL_PORT:-8000}:8000"                                          # the panel: http://localhost:8000
+      - "${PANEL_PORT:-8000}:8000"                                          # the panel: https://localhost:8000
       - "${JAVA_PORTS:-25500-25600}:${JAVA_PORTS:-25500-25600}/tcp"         # Java servers, Velocity and RCON
       - "${BEDROCK_PORTS:-19132-19232}:${BEDROCK_PORTS:-19132-19232}/udp"   # Bedrock servers (each uses its port and the next)
       - "${EXTRA_PORTS:-8100-8150}:${EXTRA_PORTS:-8100-8150}/tcp"           # web maps like BlueMap (8100) and Dynmap (8123)
@@ -22,6 +22,10 @@ services:
       - ./data:/import:ro
     environment:
       - RUSTY_IMPORT=/import
+      # HTTPS with a self-signed certificate, like Crafty. Set HTTPS=off in .env for plain HTTP.
+      - RUSTY_HTTPS=${HTTPS:-on}
+      # Extra names or IPs for the self-signed certificate, like 192.168.1.20,mypc
+      - RUSTY_TLS_NAMES=${TLS_NAMES:-}
       - TZ=UTC                      # change to your time zone, like Europe/Paris
       # Tells the panel which ports are open, so new servers get one of them.
       - RUSTY_JAVA_PORTS=${JAVA_PORTS:-25500-25600}

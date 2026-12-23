@@ -940,7 +940,7 @@ const ACCENTS = [["#e8743b", "Rust"], ["#5b8def", "Blue"], ["#4caf7a", "Green"],
 
 async function pageSettings() {
   if (!isAdmin()) { location.hash = "#/"; return; }
-  const st = await api("GET", "/settings");
+  const [st, https] = await Promise.all([api("GET", "/settings"), api("GET", "/https").catch(() => ({ enabled: false }))]);
   const custom = !ACCENTS.some(([c]) => c === st.accent);
   await shell("settings", `
     <div class="card"><h2>Look</h2><form id="look">
@@ -958,6 +958,13 @@ async function pageSettings() {
       <label><span>Memory for new Java servers (MB)</span><input name="default_memory_mb" type="number" min="512" max="65536" step="256" value="${st.default_memory_mb}"></label>
       <label><span>Backups to keep per server (0 keeps all)</span><input name="max_backups" type="number" min="0" max="1000" value="${st.max_backups}"></label>
       </div><button class="btn-primary">Save</button> <span class="muted small">When a new backup goes over the limit, the oldest one is deleted.</span></form></div>
+    <div class="card"><h2>HTTPS</h2>${https.enabled
+      ? `<div class="note small">The panel uses HTTPS with ${https.kind === "self-signed" ? `a self-signed certificate made for ${esc((https.names || []).join(", "))}. Browsers show a warning for it the first time, like with Crafty: choose <b>Advanced</b>, then <b>Continue</b>.` : "your own certificate."}</div>
+      ${https.from_env ? `<p class="muted small">The certificate comes from the RUSTY_TLS_CERT and RUSTY_TLS_KEY settings in Docker.</p>` : `<p class="muted small">To use your own certificate (for example from Let's Encrypt), pick its PEM files. It's used straight away.</p>
+      <form class="row" id="tls"><label style="margin:0"><span>Certificate (fullchain.pem)</span><input type="file" name="cert" accept=".pem,.crt,.cer"></label>
+        <label style="margin:0"><span>Private key (privkey.pem)</span><input type="file" name="key" accept=".pem,.key"></label>
+        <button class="btn-primary" style="align-self:flex-end">Use my certificate</button>${https.kind !== "self-signed" ? `<button type="button" class="btn-sm" id="tls-reset" style="align-self:flex-end">Go back to self-signed</button>` : ""}</form>`}`
+      : `<div class="note warn small">HTTPS is off${https.wanted ? " because the certificate couldn't be loaded. The Docker logs say why." : " (RUSTY_HTTPS=off)."}</div>`}</div>
     <div class="card"><h2>CurseForge</h2>
       <div class="note ${st.curseforge_key_set ? "" : "warn"} small">${st.curseforge_key_set
         ? (st.curseforge_key_from_env ? "Using your key from the CURSEFORGE_API_KEY setting in Docker." : "Using your own key. It's never shown again here.")
@@ -973,6 +980,17 @@ async function pageSettings() {
       <p class="muted small">Each entry is a public GitHub repo. Installing it from the store downloads the .mcaddon or .mcpack from the repo's newest release.</p>
       <table><thead><tr><th>Name</th><th>Description</th><th>GitHub repo (owner/repo)</th><th></th></tr></thead><tbody id="cat">${st.bedrock_catalog.map(catRow).join("")}</tbody></table></div>`);
   $("#crumb").textContent = "Panel settings";
+  if ($("#tls")) $("#tls").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (!f.cert.files[0] || !f.key.files[0]) return toast("Pick both the certificate and the key", true);
+    const fd = new FormData(); fd.append("cert", f.cert.files[0]); fd.append("key", f.key.files[0]);
+    if (await run(() => api("POST", "/https", fd), "Certificate saved. Reload the page to use it.")) pageSettings();
+  };
+  if ($("#tls-reset")) $("#tls-reset").onclick = async () => {
+    if (!(await confirmBox("Go back to a self-signed certificate?", "Browsers will show a warning again the first time.", "Go back", false))) return;
+    if (await run(() => api("POST", "/https/reset"), "Self-signed certificate made")) pageSettings();
+  };
   const lf = $("#look");
   lf.theme.value = st.theme;
   let accent = st.accent;

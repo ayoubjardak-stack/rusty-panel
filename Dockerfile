@@ -23,5 +23,5 @@ VOLUME /data
 WORKDIR /data
 # Panel, Java servers (TCP), Bedrock servers (UDP)
 EXPOSE 8000 25500-25600 19132-19232/udp 8100-8150
-HEALTHCHECK --interval=30s --timeout=5s CMD curl -fs http://localhost:8000/healthz || exit 1
+HEALTHCHECK --interval=30s --timeout=5s CMD curl -fsk https://localhost:8000/healthz || curl -fs http://localhost:8000/healthz || exit 1
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/rusty-panel"]
