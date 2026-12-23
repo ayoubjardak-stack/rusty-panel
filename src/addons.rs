@@ -421,7 +421,9 @@ pub fn install_bedrock_world(dir: &Path, file_name: &str, bytes: &[u8]) -> Resul
 pub async fn sources(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath<String>) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
     let cfg = st.server(&id)?;
-    let cf_ready = crate::curseforge::api_key(&st).is_some();
+    let cf_access = crate::curseforge::access(&st);
+    let cf_ready = cf_access.is_some();
+    let cf_proxy = matches!(cf_access, Some(crate::curseforge::Access::Proxy(_)));
     let cf_kinds: Vec<Value> = crate::curseforge::kinds_for(&cfg).iter().map(|(k, label, _)| json!({ "id": k, "label": label })).collect();
     let mut out = Vec::new();
     match cfg.edition {
@@ -434,7 +436,9 @@ pub async fn sources(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
         Edition::Bedrock => out.push(json!({ "id": "catalog", "label": "Rusty Panel catalog", "ready": true, "kinds": [{ "id": "addon", "label": "Add-ons" }] })),
     }
     if !cf_kinds.is_empty() {
-        out.push(json!({ "id": "curseforge", "label": "CurseForge", "ready": cf_ready, "kinds": cf_kinds }));
+        let cf = json!({ "id": "curseforge", "label": "CurseForge", "ready": cf_ready, "proxy": cf_proxy, "kinds": cf_kinds });
+        // Bedrock servers open the store on CurseForge; Java servers on Modrinth.
+        if cfg.edition == Edition::Bedrock { out.insert(0, cf) } else { out.push(cf) }
     }
     Ok(Json(json!({ "sources": out })))
 }

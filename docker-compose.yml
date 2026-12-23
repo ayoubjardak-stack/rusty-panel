@@ -6,12 +6,28 @@ services:
     restart: unless-stopped
     # Bedrock server downloads are built for x86_64 PCs.
     platform: linux/amd64
+    # Ports opened on your PC, like Crafty does. To change them, copy .env.example to .env
+    # and edit it (for example to run next to Crafty), then run: docker compose up -d
     ports:
-      - "8000:8000"                 # the panel: http://localhost:8000
-      - "25565-25577:25565-25577"   # Java servers (25577 is Velocity's first-start port)
-      - "19132-19141:19132-19141/udp" # Bedrock servers
+      - "${PANEL_PORT:-8000}:8000"                                          # the panel: http://localhost:8000
+      - "${JAVA_PORTS:-25500-25600}:${JAVA_PORTS:-25500-25600}/tcp"         # Java servers, Velocity and RCON
+      - "${BEDROCK_PORTS:-19132-19232}:${BEDROCK_PORTS:-19132-19232}/udp"   # Bedrock servers (each uses its port and the next)
+      - "${EXTRA_PORTS:-8100-8150}:${EXTRA_PORTS:-8100-8150}/tcp"           # web maps like BlueMap (8100) and Dynmap (8123)
     volumes:
-      - ./data:/data                # servers, backups and panel settings
+      # Servers, backups and panel settings live in a Docker volume: on Windows that is much
+      # faster than a shared Windows folder, so servers install and start quicker.
+      # To keep them in the ./data folder instead, set DATA_DIR=./data in .env.
+      - ${DATA_DIR:-rusty-data}:/data
+      # Your old ./data folder, read-only. It is copied into the volume once, on the first start.
+      - ./data:/import:ro
     environment:
+      - RUSTY_IMPORT=/import
       - TZ=UTC                      # change to your time zone, like Europe/Paris
+      # Tells the panel which ports are open, so new servers get one of them.
+      - RUSTY_JAVA_PORTS=${JAVA_PORTS:-25500-25600}
+      - RUSTY_BEDROCK_PORTS=${BEDROCK_PORTS:-19132-19232}
+      - RUSTY_EXTRA_PORTS=${EXTRA_PORTS:-8100-8150}
     stop_grace_period: 90s          # time for servers to save and stop
+
+volumes:
+  rusty-data:

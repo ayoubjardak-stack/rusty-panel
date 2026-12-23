@@ -199,3 +199,8 @@ input:disabled { opacity: .55; }
 .chart .chart-line { fill: none; stroke: var(--accent); stroke-width: 2; }
 .chart .chart-area { fill: var(--accent); opacity: .12; }
 optgroup { color: var(--muted); }
+
+.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.preset { flex-direction: column; align-items: flex-start; gap: 3px; padding: 12px 14px; text-align: left; }
+.preset span { color: var(--muted); font-size: 12px; }
+.preset.once { border-style: dashed; }

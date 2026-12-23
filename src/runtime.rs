@@ -35,6 +35,8 @@ pub struct Runtime {
     edition: Mutex<Edition>,
     /// Set when the panel asked the server to stop, so the exit isn't taken for a crash.
     stop_requested: std::sync::atomic::AtomicBool,
+    /// Set by the Cancel button while a server is installing.
+    cancel_install: std::sync::atomic::AtomicBool,
 }
 
 impl Runtime {
@@ -51,6 +53,7 @@ impl Runtime {
             started_at: Mutex::new(None),
             edition: Mutex::new(edition),
             stop_requested: std::sync::atomic::AtomicBool::new(false),
+            cancel_install: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -101,6 +104,14 @@ impl Runtime {
         stdin.write_all(format!("{}\n", cmd.trim_end()).as_bytes()).await.map_err(|e| e.to_string())?;
         stdin.flush().await.map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn cancel_requested(&self) -> bool {
+        self.cancel_install.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn set_cancel(&self, on: bool) {
+        self.cancel_install.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn kill(&self) {
@@ -201,8 +212,15 @@ impl Manager {
         }
         let _ = rt.tx.send("\u{1}status:starting".into());
         rt.stop_requested.store(false, std::sync::atomic::Ordering::SeqCst);
+        rt.set_cancel(false);
         let crash_tx = self.crash_tx.lock().unwrap().clone();
         let java = if cfg.edition == Edition::Java && cfg.flavor != "pumpkin" { crate::java::resolve(cfg, &rt).await } else { java_bin() };
+        if rt.cancel_requested() {
+            rt.set_cancel(false);
+            rt.push("[Rusty Panel] Start cancelled.");
+            rt.set_status(Status::Stopped);
+            return Err("cancelled".into());
+        }
         match spawn(cfg, dir, rt.clone(), crash_tx, &java).await {
             Ok(()) => Ok(()),
             Err(e) => {

@@ -12,7 +12,9 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
   - Your own server jar
   - Bedrock: Mojang's Bedrock Dedicated Server
 - **Server details** like Crafty: status, start time, uptime, CPU, memory, players, version and type.
-- **Schedules**: restart, start, stop, back up or send commands every few minutes, hours or days, with the next run shown and an on/off switch.
+- **Schedules**: restart, start, stop, back up or send commands every few minutes, hours or days, or once after a delay, with the next run shown and an on/off switch. Players can get a 30 second warning first.
+- **Quick timers**: one click for "Restart every 24 hours", "Stop in 5 minutes", "Back up every day" and more, from the **Timers** button or the Schedule tab.
+- **Fast installs**: downloads stream with a big buffer and show their speed in MB/s, the Bedrock server unpacks on several threads with a file count as it goes, and a **Cancel** button stops an install.
 - **Metrics**: CPU, memory and player graphs for the last hour, 6 hours or day.
 - **Crash detection**: a server that crashes is restarted (at most 3 times in 10 minutes). Exit codes you list count as a normal stop.
 - **Public status page** at `/#/status` for the servers you choose.
@@ -23,10 +25,10 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **Backups**: zip the whole server (the server is told to save first), download, restore and delete.
 - **Built-in add-on store**:
   - Java: plugins and data packs from [Modrinth](https://modrinth.com) and [CurseForge](https://www.curseforge.com/minecraft), matched to your server's version.
-  - Bedrock: add-ons, texture packs and maps from CurseForge, a catalog of add-ons from GitHub releases (admins can add more), and upload of `.mcaddon`, `.mcpack` and `.mcworld` files. Packs are unpacked and turned on for the world automatically.
+  - Bedrock: add-ons, texture packs and maps from CurseForge (the default source), a catalog of add-ons from GitHub releases (admins can add more), and upload of `.mcaddon`, `.mcpack` and `.mcworld` files. Packs are unpacked and turned on for the world automatically.
 - **Update Center**: change the Java version, get the newest Bedrock server, or upload server files yourself (a Bedrock server zip from minecraft.net, or any server jar).
 - **Config**: name, port, memory, Java arguments, start command, stop command, autostart delay, shutdown timeout, ignored crash exit codes, old log cleanup, auto start, crash detection, total player count, public status page and a `server.properties` editor.
-- **Panel settings**: panel name, dark or light theme, accent colour, memory for new servers, how many backups to keep, the CurseForge API key and the Bedrock catalog.
+- **Panel settings**: panel name, dark or light theme, accent colour, memory for new servers, how many backups to keep, the CurseForge key or proxy, and the Bedrock catalog.
 - **Users and logins**: admin and user roles, per-server access for users, password changes. Passwords are stored with Argon2.
 
 ## Run it with Docker (Windows, Mac or Linux)
@@ -41,17 +43,26 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 
 4. Open http://localhost:8000 and create your admin account.
 
-Your servers, backups and settings are kept in the `data` folder next to `docker-compose.yml`.
+Your servers, backups and settings are kept in a Docker volume called `rusty-data`. On Windows this is much faster than a normal folder, so servers install and start quicker. Open and download your files with the panel's **Files** and **Backups** tabs.
+
+If you used an older Rusty Panel that kept everything in the `data` folder, the first start copies it into the volume for you (the `docker compose logs` show the progress). The `data` folder is left as it was, so you can delete it once everything works. To keep using the `data` folder instead, put `DATA_DIR=./data` in a `.env` file (see `.env.example`).
 
 ### Ports
+
+Like Crafty, the panel opens wide port ranges, so you can run many servers:
 
 | What | Ports |
 | --- | --- |
 | The panel | 8000 |
-| Java servers | 25565 to 25577 (TCP). Velocity uses 25577 on its first start. |
-| Bedrock servers | 19132 to 19141 (UDP). Each Bedrock server uses its port and the next one. |
+| Java servers | 25500 to 25600 (TCP). Covers 25565, Velocity's first-start port 25577 and RCON on 25575. |
+| Bedrock servers | 19132 to 19232 (UDP). Each Bedrock server uses its port and the next one. |
+| Extra | 8100 to 8150 (TCP), for plugins with a web page like BlueMap (8100) or Dynmap (8123). |
 
-Pick server ports inside these ranges, or add more ranges in `docker-compose.yml`. Friends on your network join with your PC's IP address and the server's port. To let people join from the internet, forward the port on your router.
+New servers get a free port from these ranges, and the create window shows them. To change the ranges, copy `.env.example` to `.env`, edit the numbers and run `docker compose up -d`.
+
+**Running next to Crafty**: Crafty's Docker setup takes 8443, 8123, 19132 (UDP) and 25500 to 25600, so both can't have the same ports at once. In `.env`, give Rusty Panel other ranges, for example `JAVA_PORTS=25601-25700`, `BEDROCK_PORTS=19300-19400` and `EXTRA_PORTS=8200-8250`, then change your servers' ports in **Config** to fit.
+
+Friends on your network join with your PC's IP address and the server's port. To let people join from the internet, forward the port on your router.
 
 ### Update the panel
 
@@ -94,12 +105,17 @@ Each Java server gets the Java its Minecraft version needs: Java 25 for 26.1 and
 
 ## CurseForge
 
-CurseForge needs a free API key. Sign in at [console.curseforge.com](https://console.curseforge.com/), open **API keys**, copy your key and paste it in **Panel settings > CurseForge**. Some CurseForge authors only allow downloads on the CurseForge site; for those, download the file there and use **Upload** in the add-on store.
+CurseForge works without a key out of the box: the panel goes through a free public proxy for the CurseForge API (`https://cfproxy.fly.dev`, run by a third party). It is shared by many people, so it can be slow, hit its limits or stop working, and CurseForge now asks for a key for some file downloads. You can change the proxy in **Panel settings > CurseForge**.
+
+For the most reliable store, use your own free key: sign in at [console.curseforge.com](https://console.curseforge.com/), open **API keys**, copy your key and paste it in **Panel settings > CurseForge**. Your key is used instead of the proxy and is never shown again or sent to the browser.
+
+Some CurseForge authors only allow downloads on the CurseForge site; for those, download the file there and use **Upload** in the add-on store.
 
 ## Notes
 
 - If the Bedrock download fails, open the server's **Update Center**, download the **Ubuntu (Linux)** Bedrock server zip from [minecraft.net](https://www.minecraft.net/en-us/download/server/bedrock) and upload it there.
 
+- On Windows, Docker Desktop reads and writes normal folders like `./data` through a slow bridge, so servers kept there install and start slowly. That's why the panel uses a Docker volume by default.
 - Creating a server asks you to accept the [Minecraft EULA](https://aka.ms/MinecraftEULA).
 - Bedrock add-ons that need experiments (like Beta APIs) only work in a world that had those experiments on when it was made. Make the world in Minecraft with them on, then upload the world folder to `worlds/` in Files.
 - Bedrock catalog entries must be public GitHub repos whose newest release has an `.mcaddon` or `.mcpack` file.

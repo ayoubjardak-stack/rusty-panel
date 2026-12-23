@@ -74,7 +74,11 @@ async fn scheduler(st: AppState) {
             // Move the next run forward first, so a slow job never runs twice.
             let _ = st.store.write(|d| {
                 if let Some(j) = d.servers.iter_mut().find(|s| s.id == sid).and_then(|s| s.schedules.iter_mut().find(|j| j.id == job.id)) {
-                    j.next_run = next_after(j, now);
+                    if j.once {
+                        j.enabled = false;
+                    } else {
+                        j.next_run = next_after(j, now);
+                    }
                     j.last_run = Some(now);
                 }
             });
@@ -100,6 +104,11 @@ pub async fn run_job(st: &AppState, server_id: &str, job: &Schedule) {
     let rt = st.manager.get(&cfg);
     let dir = st.server_dir(server_id);
     rt.push(format!("[Rusty Panel] Schedule \"{}\": {}", job.name, job.action));
+    if job.warn && rt.status() == Status::Running && (job.action == "restart" || job.action == "stop") {
+        let what = if job.action == "restart" { "restarting" } else { "stopping" };
+        let _ = rt.send_command(&format!("say The server is {what} in 30 seconds")).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
     let result: Result<(), String> = match job.action.as_str() {
         "start" => {
             if rt.status() == Status::Stopped { st.manager.start(&cfg, &dir).await } else { Ok(()) }
@@ -190,7 +199,7 @@ mod tests {
     use super::*;
 
     fn job(next: i64, every: u32, unit: &str) -> Schedule {
-        Schedule { id: "j".into(), name: "n".into(), action: "restart".into(), command: String::new(), every, unit: unit.into(), enabled: true, next_run: next, last_run: None }
+        Schedule { id: "j".into(), name: "n".into(), action: "restart".into(), command: String::new(), every, unit: unit.into(), enabled: true, next_run: next, last_run: None, once: false, warn: false }
     }
 
     #[test]

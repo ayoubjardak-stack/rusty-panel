@@ -256,9 +256,15 @@ function powerButtons(s, small = false) {
   return `${s.status === "stopped" ? `<button class="${c}btn-green" data-power="start" data-id="${s.id}">&#9654; Start</button>` : ""}
     ${s.status === "running" || s.status === "starting" ? `<button class="${c}btn-yellow" data-power="restart" data-id="${s.id}">&#8635; Restart</button>
     <button class="${c}btn-red" data-power="stop" data-id="${s.id}">&#9632; Stop</button>` : ""}
-    ${busy && s.status !== "installing" ? `<button class="${c}" data-power="kill" data-id="${s.id}" title="Force the process to end">Kill</button>` : ""}`;
+    ${busy && s.status !== "installing" ? `<button class="${c}" data-power="kill" data-id="${s.id}" title="Force the process to end">Kill</button>` : ""}
+    ${s.status === "installing" || s.status === "starting" ? `<button class="${c}btn-red" data-cancel="${s.id}" title="Stop the download">&#10005; Cancel ${s.status === "installing" ? "download" : "start"}</button>` : ""}`;
 }
 function bindPower(root, after) {
+  $$("[data-cancel]", root).forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    await run(() => api("POST", `/servers/${b.dataset.cancel}/cancel`), "Cancelling");
+    after && after();
+  }));
   $$("[data-power]", root).forEach((b) => (b.onclick = async () => {
     const action = b.dataset.power;
     if (action === "kill" && !(await confirmBox("Kill the server?", "This ends the process at once without saving. Use Stop when you can.", "Kill"))) return;
@@ -285,7 +291,9 @@ async function createServerModal() {
       <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary" id="cs-go">Create</button></div>
     </form>`);
   const f = $("#cs", m);
-  const { java: flavors } = await api("GET", "/flavors");
+  const [{ java: flavors }, sys] = await Promise.all([api("GET", "/flavors"), api("GET", "/system").catch(() => ({}))]);
+  const open = (sys && sys.ports) || {};
+  const span = (r) => String(r).replace("-", " to ");
   const groups = [...new Set(flavors.map((x) => x.group))];
   f.flavor.innerHTML = groups.map((g) => `<optgroup label="${esc(g)}">${flavors.filter((x) => x.group === g).map((x) => `<option value="${x.id}">${esc(x.label)}</option>`).join("")}</optgroup>`).join("");
   f.flavor.value = "paper";
@@ -299,8 +307,8 @@ async function createServerModal() {
     $("#flavor-note", m).className = "note small" + (fl.id === "pumpkin" ? " warn" : "");
     $("#flavor-note", m).textContent = fl.note;
     $("#port-note", m).innerHTML = edition === "java"
-      ? "Java servers use TCP ports. In Docker, ports 25565 to 25577 are opened for you."
-      : "Bedrock servers use UDP ports (the port and the one after it). In Docker, ports 19132 to 19141 are opened for you.";
+      ? "Java servers use TCP ports." + (open.java ? ` Docker opens ports ${esc(span(open.java))} for you, so pick one in there.` : "")
+      : "Bedrock servers use UDP ports (the port and the one after it)." + (open.bedrock ? ` Docker opens ports ${esc(span(open.bedrock))} for you, so pick one in there.` : "");
     const flavor = edition === "java" ? fl.id : "bedrock";
     const my = ++loadId;
     f.version.innerHTML = flavor === "pumpkin" ? `<option value="latest">Latest release</option><option value="nightly">Nightly build</option>` : `<option value="latest">Latest</option>`;
@@ -347,8 +355,9 @@ async function pageServer(id, tab = "terminal") {
     const cur = await api("GET", "/servers/" + id);
     $("#sv-status").innerHTML = badge(cur.status);
     syncNavDot(cur);
-    $("#sv-power").innerHTML = powerButtons(cur);
+    $("#sv-power").innerHTML = `<button id="sv-timer" title="Restart every 24 hours, stop in 5 minutes and more">&#9201; Timers</button>` + powerButtons(cur);
     bindPower($("#sv-power"), refresh);
+    $("#sv-timer").onclick = () => timerMenu(cur, () => { if (location.hash.endsWith("/schedule")) pageServer(id, "schedule"); else toast("See all timers in the Schedule tab"); });
     const on = cur.status === "running" || cur.status === "starting";
     const statusWord = { running: "Online", starting: "Starting", stopping: "Stopping", installing: "Installing", stopped: "Offline" }[cur.status] || cur.status;
     $("#sv-stats").innerHTML = `<div class="details-grid">
@@ -572,7 +581,7 @@ async function tabAddons(s) {
       ? `<div class="note">Vanilla servers can't run plugins. Data packs work, or switch to a Paper server for plugins.</div>`
       : `<div class="note small">From <a href="https://modrinth.com" target="_blank" rel="noopener">Modrinth</a>, matched to your server's version.</div>`,
     catalog: `<div class="note small">Add-ons from GitHub releases. Admins can add more in Panel settings. Add-ons that need experiments, like Beta APIs, only work in a world that had them turned on when it was made: make the world in Minecraft with them on and upload it in Files.</div>`,
-    curseforge: `<div class="note small">From <a href="https://www.curseforge.com/minecraft${java ? "" : "-bedrock"}" target="_blank" rel="noopener">CurseForge</a>${java ? ", matched to your server's version" : ""}. Some authors only allow downloads on the CurseForge site; for those, download the file there and use Upload.</div>`,
+    curseforge: `<div class="note small">From <a href="https://www.curseforge.com/minecraft${java ? "" : "-bedrock"}" target="_blank" rel="noopener">CurseForge</a>${java ? ", matched to your server's version" : ""}. Some authors only allow downloads on the CurseForge site; for those, download the file there and use Upload.${sources.find((x) => x.id === "curseforge")?.proxy ? ` Rusty Panel is using a free public proxy because no CurseForge key is set, so it can be slow, and CurseForge may refuse downloads. ${isAdmin() ? `A free key in <a href="#/settings">Panel settings</a> fixes both.` : ""}` : ""}</div>`,
   };
   const pickSource = () => {
     const src = sources.find((x) => x.id === f.source.value);
@@ -580,7 +589,7 @@ async function tabAddons(s) {
     f.kind.style.display = src.kinds.length > 1 ? "" : "none";
     f.q.placeholder = src.id === "modrinth" ? (s.addons === "mods" ? "Search mods, like Sodium or JEI" : "Search plugins, like WorldEdit or EssentialsX") : src.id === "catalog" ? "Search the catalog" : "Search CurseForge";
     $("#source-note").innerHTML = src.ready ? notes[src.id] || ""
-      : `<div class="note warn">CurseForge needs an API key. ${isAdmin() ? `Add it in <a href="#/settings">Panel settings</a>.` : "Ask an admin to add it in Panel settings."}</div>`;
+      : `<div class="note warn">CurseForge is off. ${isAdmin() ? `Add a key or a proxy in <a href="#/settings">Panel settings</a>.` : "Ask an admin to turn it on in Panel settings."}</div>`;
     $("#results").innerHTML = ""; $("#more").innerHTML = "";
     if (src.ready) search();
   };
@@ -739,18 +748,48 @@ async function tabConfig(s) {
 
 // ---------- schedules ----------
 const ACTIONS = { restart: "Restart", start: "Start", stop: "Stop", command: "Send command", backup: "Back up" };
-const fmtEvery = (j) => `Every ${j.every} ${j.every === 1 ? j.unit.replace(/s$/, "") : j.unit}`;
+const unitWord = (n, u) => `${n} ${n === 1 ? u.replace(/s$/, "") : u}`;
+const fmtEvery = (j) => (j.once ? "One time" : `Every ${unitWord(j.every, j.unit)}`);
+const PRESETS = [
+  { label: "Restart every 24 hours", name: "Daily restart", action: "restart", every: 24, unit: "hours", warn: true },
+  { label: "Restart every 12 hours", name: "Restart every 12 hours", action: "restart", every: 12, unit: "hours", warn: true },
+  { label: "Back up every day", name: "Daily backup", action: "backup", every: 1, unit: "days" },
+  { label: "Back up every 6 hours", name: "Backup every 6 hours", action: "backup", every: 6, unit: "hours" },
+  { label: "Stop in 5 minutes", name: "Stop in 5 minutes", action: "stop", every: 5, unit: "minutes", once: true, warn: true },
+  { label: "Restart in 5 minutes", name: "Restart in 5 minutes", action: "restart", every: 5, unit: "minutes", once: true, warn: true },
+  { label: "Stop in 1 hour", name: "Stop in 1 hour", action: "stop", every: 1, unit: "hours", once: true, warn: true },
+  { label: "Start in 10 minutes", name: "Start in 10 minutes", action: "start", every: 10, unit: "minutes", once: true },
+];
+
+async function addPreset(s, p) {
+  const { label, ...body } = p;
+  return run(() => api("POST", `/servers/${s.id}/schedules`, { enabled: true, once: false, warn: false, command: "", ...body }), `${label}: set`);
+}
+
+/// The quick timer menu next to the power buttons.
+function timerMenu(s, after) {
+  const m = modal(`<h2>Timers for ${esc(s.name)}</h2>
+    <p class="muted small">Pick one. Repeating timers keep going until you turn them off in the Schedule tab. One-time timers run once. Restarts and stops warn players in chat 30 seconds before.</p>
+    <div class="preset-grid">${PRESETS.map((p, i) => `<button class="preset ${p.once ? "once" : ""}" data-p="${i}"><b>${esc(p.label)}</b><span>${p.once ? "One time" : "Repeats"}</span></button>`).join("")}</div>
+    <div class="modal-foot"><button data-close>Close</button><button class="btn-primary" id="custom-timer">Make your own...</button></div>`);
+  $$("[data-p]", m).forEach((b) => (b.onclick = async () => { if (await addPreset(s, PRESETS[Number(b.dataset.p)])) { closeModal(); after && after(); } }));
+  $("#custom-timer", m).onclick = () => { closeModal(); scheduleModal(s, null, after || (() => {})); };
+}
 
 async function tabSchedule(s) {
   const { schedules } = await api("GET", `/servers/${s.id}/schedules`);
-  $("#tab").innerHTML = `<div class="card"><div class="card-head"><h2>Scheduled tasks</h2><button class="btn-primary" id="j-new">+ Create new schedule</button></div>
+  $("#tab").innerHTML = `<div class="card"><div class="card-head"><h2>Quick timers</h2><span class="muted small">One click sets it up. Restarts and stops warn players 30 seconds before.</span></div>
+    <div class="preset-grid">${PRESETS.map((p, i) => `<button class="preset ${p.once ? "once" : ""}" data-p="${i}"><b>${esc(p.label)}</b><span>${p.once ? "One time" : "Repeats"}</span></button>`).join("")}</div></div>
+    <div class="card"><div class="card-head"><h2>Scheduled tasks</h2><button class="btn-primary" id="j-new">+ Create new schedule</button></div>
     ${schedules.length ? `<div class="table-wrap"><table><thead><tr><th>Enabled</th><th>Name</th><th>Action</th><th>Command</th><th>Interval</th><th>Next run</th><th></th></tr></thead><tbody>
     ${schedules.map((j) => `<tr><td><label class="switch-row" style="margin:0"><input type="checkbox" data-en="${j.id}" ${j.enabled ? "checked" : ""}><span class="switch"></span></label></td>
       <td><b>${esc(j.name)}</b></td><td>${esc(ACTIONS[j.action] || j.action)}</td><td class="mono small">${esc(j.action === "command" ? j.command : "-")}</td>
-      <td>${esc(fmtEvery(j))}</td><td class="muted">${j.enabled ? esc(fmtDate(j.next_run)) : "Off"}</td>
+      <td>${esc(fmtEvery(j))}${j.warn ? ` <span class="badge" title="Warns players 30 seconds before">warns</span>` : ""}</td>
+      <td class="muted">${j.enabled ? esc(fmtDate(j.next_run)) : j.once && j.last_run ? "Done " + esc(fmtDate(j.last_run)) : "Off"}</td>
       <td class="actions"><button class="btn-sm" data-runj="${j.id}">Run now</button> <button class="btn-sm" data-edj="${j.id}">Edit</button> <button class="btn-sm btn-red" data-delj="${j.id}" data-name="${esc(j.name)}">Delete</button></td></tr>`).join("")}
     </tbody></table></div>` : `<div class="empty">No schedules yet. A schedule can restart the server every few hours, make backups or send commands.</div>`}</div>`;
   const reload = () => tabSchedule(s);
+  $$("[data-p]").forEach((b) => (b.onclick = async () => { if (await addPreset(s, PRESETS[Number(b.dataset.p)])) reload(); }));
   $("#j-new").onclick = () => scheduleModal(s, null, reload);
   $$("[data-edj]").forEach((b) => (b.onclick = () => scheduleModal(s, schedules.find((j) => j.id === b.dataset.edj), reload)));
   $$("[data-en]").forEach((c) => (c.onchange = async () => {
@@ -770,21 +809,28 @@ function scheduleModal(s, j, after) {
     <label><span>Name</span><input name="name" maxlength="60" required value="${esc(j ? j.name : "")}" placeholder="Nightly restart"></label>
     <div class="form-grid">
       <label><span>Action</span><select name="action">${Object.entries(ACTIONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></label>
-      <label><span>Every</span><input name="every" type="number" min="1" max="10000" value="${j ? j.every : 8}" required></label>
+      <label><span>When</span><select name="once"><option value="0">Repeat every</option><option value="1">One time, in</option></select></label>
+      <label><span id="every-label">Every</span><input name="every" type="number" min="1" max="10000" value="${j ? j.every : 8}" required></label>
       <label><span>Unit</span><select name="unit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option></select></label>
     </div>
     <label id="cmd-wrap"><span>Command (one per line)</span><textarea name="command" rows="3" class="mono" placeholder="say Restart in 5 minutes">${esc(j ? j.command : "")}</textarea></label>
-    <label><span>First run (optional)</span><input name="first_run" type="datetime-local" value="${j && j.enabled ? toLocal(j.next_run) : ""}"></label>
+    <label><span>Or at this date and time (optional)</span><input name="first_run" type="datetime-local" value="${j && j.enabled ? toLocal(j.next_run) : ""}"></label>
+    <label class="check" id="warn-wrap"><input type="checkbox" name="warn" ${j && j.warn ? "checked" : ""}> <span style="margin:0;color:var(--text)">Warn players in chat 30 seconds before</span></label>
     <label class="check"><input type="checkbox" name="enabled" ${!j || j.enabled ? "checked" : ""}> <span style="margin:0;color:var(--text)">On</span></label>
     <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary">${j ? "Save" : "Create"}</button></div></form>`);
   const f = $("#jf", m);
   f.action.value = j ? j.action : "restart";
   f.unit.value = j ? j.unit : "hours";
-  const showCmd = () => ($("#cmd-wrap", m).style.display = f.action.value === "command" ? "" : "none");
-  f.action.onchange = showCmd; showCmd();
+  f.once.value = j && j.once ? "1" : "0";
+  const showCmd = () => {
+    $("#cmd-wrap", m).style.display = f.action.value === "command" ? "" : "none";
+    $("#warn-wrap", m).style.display = ["restart", "stop"].includes(f.action.value) ? "" : "none";
+    $("#every-label", m).textContent = f.once.value === "1" ? "In" : "Every";
+  };
+  f.action.onchange = showCmd; f.once.onchange = showCmd; showCmd();
   f.onsubmit = async (e) => {
     e.preventDefault();
-    const body = { name: f.name.value, action: f.action.value, command: f.command.value, every: Number(f.every.value), unit: f.unit.value, enabled: f.enabled.checked };
+    const body = { name: f.name.value, action: f.action.value, command: f.command.value, every: Number(f.every.value), unit: f.unit.value, enabled: f.enabled.checked, once: f.once.value === "1", warn: f.warn.checked };
     if (f.first_run.value) body.first_run = Math.floor(new Date(f.first_run.value).getTime() / 1000);
     const ok = j ? await run(() => api("PUT", `/servers/${s.id}/schedules/${j.id}`, body), "Saved") : await run(() => api("POST", `/servers/${s.id}/schedules`, body), "Schedule created");
     if (ok) { closeModal(); after(); }
@@ -913,11 +959,16 @@ async function pageSettings() {
       <label><span>Backups to keep per server (0 keeps all)</span><input name="max_backups" type="number" min="0" max="1000" value="${st.max_backups}"></label>
       </div><button class="btn-primary">Save</button> <span class="muted small">When a new backup goes over the limit, the oldest one is deleted.</span></form></div>
     <div class="card"><h2>CurseForge</h2>
-      <p class="muted small">The add-on store uses CurseForge for Java and Bedrock once you add an API key. It's free:
-        sign in at <a href="https://console.curseforge.com/" target="_blank" rel="noopener">console.curseforge.com</a>, open <b>API keys</b> and copy your key.</p>
-      <div class="note ${st.curseforge_key_set ? "" : "warn"} small">${st.curseforge_key_set ? (st.curseforge_key_from_env ? "A key is set with the CURSEFORGE_API_KEY setting in Docker." : "A key is saved. It's never shown again here.") : "No key yet, so CurseForge is off in the store."}</div>
+      <div class="note ${st.curseforge_key_set ? "" : "warn"} small">${st.curseforge_key_set
+        ? (st.curseforge_key_from_env ? "Using your key from the CURSEFORGE_API_KEY setting in Docker." : "Using your own key. It's never shown again here.")
+        : st.curseforge_proxy
+          ? `No key, so Rusty Panel uses the free public proxy at ${esc(st.curseforge_proxy)}. Someone else runs it: it's slow at busy times, it can stop working, and CurseForge may refuse downloads without a key. Searching still works.`
+          : "No key and no proxy, so CurseForge is off in the store."}</div>
+      <p class="muted small">For full, reliable use, add your own free key: sign in at <a href="https://console.curseforge.com/" target="_blank" rel="noopener">console.curseforge.com</a>, open <b>API keys</b> and copy your key.</p>
       <form class="row" id="cf"><input name="key" type="password" autocomplete="off" placeholder="Paste your CurseForge API key" class="grow" style="width:auto">
-        <button class="btn-primary">Save key</button>${st.curseforge_key_set && !st.curseforge_key_from_env ? `<button type="button" class="btn-red" id="cf-rm">Remove key</button>` : ""}</form></div>
+        <button class="btn-primary">Save key</button>${st.curseforge_key_set && !st.curseforge_key_from_env ? `<button type="button" class="btn-red" id="cf-rm">Remove key</button>` : ""}</form>
+      <form class="row" id="cfp" style="margin-top:12px"><label style="margin:0;flex:1"><span>Proxy used without a key (empty turns it off)</span><input name="proxy" value="${esc(st.curseforge_proxy)}" placeholder="${esc(st.curseforge_proxy_default)}"></label>
+        <button class="btn-sm" style="align-self:flex-end">Save proxy</button></form></div>
     <div class="card"><div class="card-head"><h2>Bedrock add-on catalog</h2><div class="row"><button class="btn-sm" id="c-add">Add add-on</button><button class="btn-primary btn-sm" id="c-save">Save</button></div></div>
       <p class="muted small">Each entry is a public GitHub repo. Installing it from the store downloads the .mcaddon or .mcpack from the repo's newest release.</p>
       <table><thead><tr><th>Name</th><th>Description</th><th>GitHub repo (owner/repo)</th><th></th></tr></thead><tbody id="cat">${st.bedrock_catalog.map(catRow).join("")}</tbody></table></div>`);
@@ -945,8 +996,12 @@ async function pageSettings() {
     if (!key) return toast("Paste the key first", true);
     if (await run(() => api("PUT", "/settings", { curseforge_api_key: key }), "CurseForge key saved")) pageSettings();
   };
+  $("#cfp").onsubmit = async (e) => {
+    e.preventDefault();
+    if (await run(() => api("PUT", "/settings", { curseforge_proxy: e.target.proxy.value }), "Proxy saved")) pageSettings();
+  };
   if ($("#cf-rm")) $("#cf-rm").onclick = async () => {
-    if (!(await confirmBox("Remove the CurseForge key?", "CurseForge will be off in the add-on store until you add a key again.", "Remove"))) return;
+    if (!(await confirmBox("Remove the CurseForge key?", "Without a key, CurseForge goes back to the public proxy.", "Remove"))) return;
     if (await run(() => api("PUT", "/settings", { curseforge_api_key: "" }), "Key removed")) pageSettings();
   };
   const bind = () => $$("[data-crm]").forEach((b) => (b.onclick = () => b.closest("tr").remove()));

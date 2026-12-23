@@ -87,7 +87,7 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
     if !n.accept_eula {
         return Err(AppError::bad("You need to accept the Minecraft EULA to run a server"));
     }
-    let default_port = if n.edition == Edition::Java { 25565 } else { 19132 };
+    let (first, last) = port_choice_range(n.edition);
     let port = match n.port {
         Some(p) => p,
         None => {
@@ -95,7 +95,8 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
                 d.servers.iter().flat_map(|s| if s.edition == Edition::Bedrock { vec![s.port, s.port.saturating_add(1)] } else { vec![s.port] }).collect()
             });
             let step = if n.edition == Edition::Java { 1 } else { 2 };
-            (default_port..default_port + 100).step_by(step).find(|p| !used.contains(p)).unwrap_or(default_port)
+            let need = if n.edition == Edition::Java { 0 } else { 1 };
+            (first..=last.saturating_sub(need)).step_by(step).find(|p| !used.contains(p) && !used.contains(&(p + need as u16))).unwrap_or(first)
         }
     };
     check_port(&st, port, None)?;
@@ -125,6 +126,7 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
 /// Download or update the server software in the background, showing progress in the console.
 pub fn start_install(st: &AppState, cfg: ServerConfig, version: String) {
     let rt = st.manager.get(&cfg);
+    rt.set_cancel(false);
     rt.set_status(Status::Installing);
     let st = st.clone();
     tokio::spawn(async move {
@@ -141,6 +143,9 @@ pub fn start_install(st: &AppState, cfg: ServerConfig, version: String) {
                     }
                 });
                 rt.push(format!("[Rusty Panel] Installed version {exact}. Press Start when you're ready."));
+            }
+            Err(e) if e.to_string() == crate::install::CANCELLED => {
+                rt.push("[Rusty Panel] Install cancelled. You can start it again in Update Center.");
             }
             Err(e) => {
                 rt.push(format!("[Rusty Panel] Install failed: {e}"));
@@ -336,6 +341,19 @@ pub async fn reinstall(State(st): State<AppState>, user: AuthUser, Path(id): Pat
     Ok(Json(server_json(&st, &cfg)))
 }
 
+/// The Cancel button while a server is installing.
+pub async fn cancel_install(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let cfg = st.server(&id)?;
+    let rt = st.manager.get(&cfg);
+    if rt.status() != Status::Installing && rt.status() != Status::Starting {
+        return Err(AppError::conflict("Nothing is downloading for this server"));
+    }
+    rt.set_cancel(true);
+    rt.push("[Rusty Panel] Cancelling...");
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// Install server software from an uploaded file (a Bedrock server zip or a Java jar).
 pub async fn install_upload(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, mp: axum::extract::Multipart) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
@@ -526,7 +544,41 @@ pub async fn system(State(st): State<AppState>, _user: AuthUser) -> Json<Value> 
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"), "cpu": cpu, "memory_used": used, "memory_total": total,
         "servers": st.store.read(|d| d.servers.len()), "running": running,
+        "ports": { "java": range_text(open_ports(Edition::Java)), "bedrock": range_text(open_ports(Edition::Bedrock)), "extra": range_text(port_range("RUSTY_EXTRA_PORTS")) },
     }))
+}
+
+/// A port range like "25500-25600" (or one port) from an environment variable.
+pub fn port_range(var: &str) -> Option<(u16, u16)> {
+    let v = std::env::var(var).ok()?;
+    let v = v.trim();
+    let (a, b) = v.split_once('-').unwrap_or((v, v));
+    let (a, b): (u16, u16) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+    (a <= b).then_some((a, b))
+}
+
+/// The ports Docker opens for each edition, when the panel was told (see docker-compose.yml).
+fn open_ports(edition: Edition) -> Option<(u16, u16)> {
+    port_range(if edition == Edition::Java { "RUSTY_JAVA_PORTS" } else { "RUSTY_BEDROCK_PORTS" })
+}
+
+/// Where the panel looks for a free port for a new server: the usual port when it is open,
+/// otherwise the start of the open range.
+pub fn port_choice_range(edition: Edition) -> (u16, u16) {
+    let usual = if edition == Edition::Java { 25565 } else { 19132 };
+    match open_ports(edition) {
+        Some((a, b)) if (a..=b).contains(&usual) => (usual, b),
+        Some((a, b)) => (a, b),
+        None => (usual, usual + 99),
+    }
+}
+
+fn range_text(r: Option<(u16, u16)>) -> Value {
+    match r {
+        Some((a, b)) if a == b => json!(a.to_string()),
+        Some((a, b)) => json!(format!("{a}-{b}")),
+        None => Value::Null,
+    }
 }
 
 /// Look of the panel; public so the sign-in page can use it too.
@@ -542,6 +594,7 @@ fn settings_json(s: &Settings) -> Value {
         "bedrock_catalog": s.bedrock_catalog,
         "curseforge_key_set": !s.curseforge_api_key.trim().is_empty() || std::env::var("CURSEFORGE_API_KEY").map(|k| !k.trim().is_empty()).unwrap_or(false),
         "curseforge_key_from_env": s.curseforge_api_key.trim().is_empty() && std::env::var("CURSEFORGE_API_KEY").map(|k| !k.trim().is_empty()).unwrap_or(false),
+        "curseforge_proxy": s.curseforge_proxy, "curseforge_proxy_default": crate::store::default_cf_proxy(),
     })
 }
 
@@ -555,6 +608,7 @@ pub struct SettingsBody {
     bedrock_catalog: Option<Vec<CatalogEntry>>,
     /// A new key; an empty string removes the saved key.
     curseforge_api_key: Option<String>,
+    curseforge_proxy: Option<String>,
     panel_name: Option<String>,
     theme: Option<String>,
     accent: Option<String>,
@@ -567,6 +621,12 @@ pub async fn put_settings(State(st): State<AppState>, user: AuthUser, Json(b): J
     if let Some(k) = &b.curseforge_api_key {
         if k.len() > 200 || k.chars().any(|c| c.is_control()) {
             return Err(AppError::bad("That doesn't look like a CurseForge API key"));
+        }
+    }
+    if let Some(p) = &b.curseforge_proxy {
+        let p = p.trim();
+        if !p.is_empty() && (!(p.starts_with("https://") || p.starts_with("http://")) || p.len() > 200 || p.contains(char::is_whitespace)) {
+            return Err(AppError::bad("Write the proxy as a web address, like https://cfproxy.fly.dev"));
         }
     }
     if let Some(n) = &b.panel_name {
@@ -604,6 +664,9 @@ pub async fn put_settings(State(st): State<AppState>, user: AuthUser, Json(b): J
         }
         if let Some(k) = b.curseforge_api_key {
             d.settings.curseforge_api_key = k.trim().to_string();
+        }
+        if let Some(p) = b.curseforge_proxy {
+            d.settings.curseforge_proxy = p.trim().trim_end_matches('/').to_string();
         }
         if let Some(n) = b.panel_name {
             d.settings.panel_name = n.trim().to_string();
@@ -656,6 +719,10 @@ pub struct ScheduleBody {
     /// First run as unix time; empty means one interval from now.
     #[serde(default)]
     first_run: Option<i64>,
+    #[serde(default)]
+    once: bool,
+    #[serde(default)]
+    warn: bool,
 }
 
 fn yes() -> bool {
@@ -699,6 +766,8 @@ pub async fn create_schedule(State(st): State<AppState>, user: AuthUser, Path(id
         enabled: b.enabled,
         next_run: 0,
         last_run: None,
+        once: b.once,
+        warn: b.warn,
     };
     let now = chrono::Utc::now().timestamp();
     job.next_run = b.first_run.filter(|t| *t > now).unwrap_or(now + job.interval_secs());
@@ -721,7 +790,9 @@ pub async fn update_schedule(State(st): State<AppState>, user: AuthUser, Path((i
     let job = st.store.write(|d| -> ApiResult<crate::store::Schedule> {
         let s = d.servers.iter_mut().find(|s| s.id == id).ok_or_else(|| AppError::not_found("No such server"))?;
         let j = s.schedules.iter_mut().find(|j| j.id == sid).ok_or_else(|| AppError::not_found("No such schedule"))?;
-        let timing_changed = j.every != b.every || j.unit != b.unit || (b.enabled && !j.enabled);
+        let timing_changed = j.every != b.every || j.unit != b.unit || (b.enabled && !j.enabled) || j.once != b.once;
+        j.once = b.once;
+        j.warn = b.warn;
         j.name = b.name.trim().to_string();
         j.action = b.action.clone();
         j.command = b.command.trim().to_string();

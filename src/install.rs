@@ -4,7 +4,6 @@ use crate::runtime::{set_properties, Runtime};
 use crate::store::anyhow_lite::Result;
 use futures_util::StreamExt;
 use serde_json::Value;
-use std::io::Read;
 use std::path::Path;
 use tokio::io::AsyncWriteExt;
 
@@ -17,6 +16,7 @@ pub const BEDROCK_LINKS: &str = "https://net-secondary.web.minecraft-services.ne
 pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(concat!("RustyPanel/", env!("CARGO_PKG_VERSION"), " (https://github.com/ayoubjardak-stack/rusty-panel)"))
+        .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .expect("http client")
 }
@@ -155,16 +155,41 @@ fn needs_browser_ua(url: &str) -> bool {
 pub async fn download_file(http: &reqwest::Client, url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
     match download_reqwest(http, url, dest, rt).await {
         Ok(()) => Ok(()),
+        Err(first) if first.to_string() == CANCELLED => Err(first),
         Err(first) => {
             rt.push(format!("[Rusty Panel] Download problem: {first}"));
             rt.push("[Rusty Panel] Trying again with curl...");
-            match download_curl(url, dest).await {
+            match download_curl(url, dest, rt).await {
                 Ok(()) => Ok(()),
                 Err(second) => Err(format!("{first}. curl also failed: {second}").into()),
             }
         }
     }
 }
+
+/// Where downloads are written first: the container's own temp folder, which is much faster than a
+/// folder shared with Windows. The finished file is then moved into place in one go.
+fn scratch_path(dest: &Path) -> std::path::PathBuf {
+    let name = dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
+    std::env::temp_dir().join(format!("rusty-panel-{}-{name}.part", uuid::Uuid::new_v4()))
+}
+
+/// Move a finished download into place, copying when it is on another drive.
+async fn move_into_place(from: &Path, dest: &Path) -> Result<()> {
+    if tokio::fs::rename(from, dest).await.is_err() {
+        let tmp = dest.with_extension("part");
+        tokio::fs::copy(from, &tmp).await?;
+        tokio::fs::rename(&tmp, dest).await?;
+        let _ = tokio::fs::remove_file(from).await;
+    }
+    Ok(())
+}
+
+pub fn mb(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1_048_576.0)
+}
+
+const STALL: std::time::Duration = std::time::Duration::from_secs(45);
 
 async fn download_reqwest(http: &reqwest::Client, url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
     let host = url.split('/').nth(2).unwrap_or(url).to_string();
@@ -181,48 +206,86 @@ async fn download_reqwest(http: &reqwest::Client, url: &str, dest: &Path, rt: &R
         return Err(format!("{host} answered {status} for {url}").into());
     }
     let total = resp.content_length();
-    let tmp = dest.with_extension("part");
-    let mut file = tokio::fs::File::create(&tmp).await?;
+    let tmp = scratch_path(dest);
+    // A big buffer means few, large writes, which matters a lot on Docker Desktop's shared folders.
+    let mut file = tokio::io::BufWriter::with_capacity(4 * 1024 * 1024, tokio::fs::File::create(&tmp).await?);
     let mut stream = resp.bytes_stream();
+    let started = std::time::Instant::now();
+    let mut last = started;
     let mut got: u64 = 0;
-    let mut last_report = 0u64;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("the download from {host} broke off after {} MB ({})", got / 1_048_576, error_chain(&e)))?;
-        got += chunk.len() as u64;
-        file.write_all(&chunk).await?;
-        if got - last_report > 8 * 1024 * 1024 {
-            last_report = got;
-            match total {
-                Some(t) => rt.push(format!("[Rusty Panel] Downloaded {} of {} MB", got / 1_048_576, t / 1_048_576)),
-                None => rt.push(format!("[Rusty Panel] Downloaded {} MB", got / 1_048_576)),
+    let result: Result<()> = async {
+        loop {
+            if rt.cancel_requested() {
+                return Err(CANCELLED.into());
+            }
+            let next = tokio::time::timeout(STALL, stream.next()).await.map_err(|_| format!("the download from {host} stalled for {} seconds", STALL.as_secs()))?;
+            let Some(chunk) = next else { break };
+            let chunk = chunk.map_err(|e| format!("the download from {host} broke off after {} MB ({})", mb(got), error_chain(&e)))?;
+            got += chunk.len() as u64;
+            file.write_all(&chunk).await?;
+            if last.elapsed().as_secs_f64() >= 2.0 {
+                last = std::time::Instant::now();
+                let speed = got as f64 / started.elapsed().as_secs_f64().max(0.001) / 1_048_576.0;
+                match total {
+                    Some(t) => rt.push(format!("[Rusty Panel] Downloaded {} of {} MB ({:.0}%) at {speed:.1} MB/s", mb(got), mb(t), got as f64 * 100.0 / t.max(1) as f64)),
+                    None => rt.push(format!("[Rusty Panel] Downloaded {} MB at {speed:.1} MB/s", mb(got))),
+                }
             }
         }
+        file.flush().await?;
+        Ok(())
     }
-    file.flush().await?;
+    .await;
     drop(file);
+    if let Err(e) = result {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
     if total.map(|t| t != got).unwrap_or(false) || got == 0 {
+        let _ = tokio::fs::remove_file(&tmp).await;
         return Err(format!("the download from {host} was incomplete ({got} bytes)").into());
     }
-    tokio::fs::rename(&tmp, dest).await?;
+    let secs = started.elapsed().as_secs_f64();
+    rt.push(format!("[Rusty Panel] Downloaded {} MB in {secs:.1} s ({:.1} MB/s)", mb(got), got as f64 / secs.max(0.001) / 1_048_576.0));
+    move_into_place(&tmp, dest).await?;
     Ok(())
 }
 
+pub const CANCELLED: &str = "cancelled";
+
 /// Second try with the curl program, which some download sites accept more readily.
-async fn download_curl(url: &str, dest: &Path) -> Result<()> {
-    let tmp = dest.with_extension("part");
-    let out = tokio::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
-        .args(["-fsSL", "--retry", "2", "--connect-timeout", "30", "-A", BROWSER_UA, "-H", "Accept-Language: en-US,en;q=0.9", "-o"])
+async fn download_curl(url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
+    let tmp = scratch_path(dest);
+    let mut child = tokio::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
+        .args(["-fsSL", "--retry", "2", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "45", "-A", BROWSER_UA, "-H", "Accept-Language: en-US,en;q=0.9", "-o"])
         .arg(&tmp)
         .arg(url)
-        .output()
-        .await
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
         .map_err(|e| format!("curl isn't available ({e})"))?;
-    if !out.status.success() {
+    let status = loop {
+        if rt.cancel_requested() {
+            let _ = child.kill().await;
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(CANCELLED.into());
+        }
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    };
+    if !status.success() {
         let _ = tokio::fs::remove_file(&tmp).await;
-        let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if msg.is_empty() { format!("curl exit code {}", out.status.code().unwrap_or(-1)) } else { msg }.into());
+        let mut msg = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = tokio::io::AsyncReadExt::read_to_string(&mut e, &mut msg).await;
+        }
+        let msg = msg.trim().to_string();
+        return Err(if msg.is_empty() { format!("curl exit code {}", status.code().unwrap_or(-1)) } else { msg }.into());
     }
-    tokio::fs::rename(&tmp, dest).await?;
+    move_into_place(&tmp, dest).await?;
     Ok(())
 }
 
@@ -265,8 +328,9 @@ pub fn bedrock_linux_url(v: &Value) -> Option<String> {
 const BEDROCK_KEEP: &[&str] = &["server.properties", "allowlist.json", "permissions.json", "whitelist.json"];
 
 /// Install (or update) the Bedrock Dedicated Server. Returns the version from the file name.
-pub async fn install_bedrock(http: &reqwest::Client, dir: &Path, port: u16, rt: &Runtime) -> Result<String> {
-    let url = match get_json(http, BEDROCK_LINKS).await.ok().and_then(|l| bedrock_linux_url(&l)) {
+pub async fn install_bedrock(http: &reqwest::Client, dir: &Path, port: u16, rt: &std::sync::Arc<Runtime>) -> Result<String> {
+    let links = std::env::var("BEDROCK_LINKS_URL").unwrap_or_else(|_| BEDROCK_LINKS.into());
+    let url = match get_json(http, &links).await.ok().and_then(|l| bedrock_linux_url(&l)) {
         Some(u) => u,
         None => {
             // Fall back to reading the link from minecraft.net's download page.
@@ -284,11 +348,18 @@ pub async fn install_bedrock(http: &reqwest::Client, dir: &Path, port: u16, rt: 
     };
     let version = url.rsplit('/').next().unwrap_or("").trim_start_matches("bedrock-server-").trim_end_matches(".zip").to_string();
     rt.push(format!("[Rusty Panel] Downloading Bedrock Dedicated Server {version}..."));
-    let zip_path = dir.join("bedrock-download.zip");
-    download_file(http, &url, &zip_path, rt).await?;
+    // Keep the zip inside the container: reading it from a Windows folder shared into Docker is slow.
+    let zip_path = std::env::temp_dir().join(format!("rusty-panel-bedrock-{}.zip", uuid::Uuid::new_v4()));
+    let downloaded = download_file(http, &url, &zip_path, rt).await;
+    if let Err(e) = downloaded {
+        let _ = std::fs::remove_file(&zip_path);
+        return Err(e);
+    }
     rt.push("[Rusty Panel] Unpacking...");
-    let d = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || extract_bedrock(&zip_path, &d)).await??;
+    let (d, z, r) = (dir.to_path_buf(), zip_path.clone(), rt.clone());
+    let unpacked = tokio::task::spawn_blocking(move || extract_bedrock(&z, &d, Some(&r))).await;
+    let _ = std::fs::remove_file(&zip_path);
+    unpacked??;
     set_properties(&dir.join("server.properties"), &[("server-port", port.to_string()), ("server-portv6", (port as u32 + 1).min(65535).to_string())])?;
     Ok(version)
 }
@@ -305,9 +376,7 @@ pub fn install_uploaded(edition: crate::store::Edition, file: &Path, dir: &Path,
                     return Err("That zip has no bedrock_server in it. Download the Ubuntu (Linux) Bedrock server zip from minecraft.net.".into());
                 }
             }
-            let staged = dir.join("bedrock-download.zip");
-            std::fs::copy(file, &staged)?;
-            extract_bedrock(&staged, dir)?;
+            extract_bedrock(file, dir, None)?;
             set_properties(&dir.join("server.properties"), &[("server-port", port.to_string()), ("server-portv6", (port as u32 + 1).min(65535).to_string())])?;
             Ok(name.trim_start_matches("bedrock-server-").trim_end_matches(".zip").to_string())
         }
@@ -323,34 +392,106 @@ pub fn install_uploaded(edition: crate::store::Edition, file: &Path, dir: &Path,
     }
 }
 
-pub fn extract_bedrock(zip_path: &Path, dir: &Path) -> Result<()> {
-    let file = std::fs::File::open(zip_path)?;
-    let mut zip = zip::ZipArchive::new(file)?;
+/// Unpack a Bedrock server zip into the server folder.
+///
+/// The zip holds thousands of small files. Writing them one after another is very slow on a
+/// Windows folder shared into Docker, so folders are made once up front and the files are
+/// written by several threads at the same time. Progress goes to the console every 2 seconds.
+pub fn extract_bedrock(zip_path: &Path, dir: &Path, rt: Option<&Runtime>) -> Result<()> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let started = std::time::Instant::now();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
+    // First pass: decide what to write, and make every folder once.
+    let mut jobs: Vec<(usize, std::path::PathBuf, bool)> = Vec::new();
+    let mut dirs = std::collections::BTreeSet::new();
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i)?;
+        let entry = zip.by_index_raw(i)?;
         let Some(rel) = entry.enclosed_name() else { continue };
         let out = dir.join(&rel);
         if entry.is_dir() {
-            std::fs::create_dir_all(&out)?;
+            dirs.insert(out);
             continue;
         }
-        let name = rel.to_string_lossy().to_string();
+        let name = rel.to_string_lossy().replace('\\', "/");
         if BEDROCK_KEEP.contains(&name.as_str()) && out.exists() {
             continue;
         }
         if let Some(p) = out.parent() {
-            std::fs::create_dir_all(p)?;
+            dirs.insert(p.to_path_buf());
         }
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf)?;
-        std::fs::write(&out, buf)?;
-        #[cfg(unix)]
-        if name == "bedrock_server" {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755))?;
-        }
+        jobs.push((i, out, name == "bedrock_server"));
     }
-    std::fs::remove_file(zip_path)?;
+    drop(zip);
+    for d in &dirs {
+        std::fs::create_dir_all(d)?;
+    }
+    let total = jobs.len();
+    if let Some(rt) = rt {
+        rt.push(format!("[Rusty Panel] Unpacking {total} files..."));
+    }
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let failure: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(4, 16);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let run = || -> Result<()> {
+                    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(zip_path)?))?;
+                    loop {
+                        if stop.load(Ordering::SeqCst) {
+                            return Ok(());
+                        }
+                        if rt.map(|r| r.cancel_requested()).unwrap_or(false) {
+                            return Err(CANCELLED.into());
+                        }
+                        let n = next.fetch_add(1, Ordering::SeqCst);
+                        let Some((index, out, exec)) = jobs.get(n) else { return Ok(()) };
+                        let mut entry = zip.by_index(*index)?;
+                        let file = std::fs::File::create(out).map_err(|e| format!("couldn't write {}: {e}", out.display()))?;
+                        let mut w = std::io::BufWriter::with_capacity(256 * 1024, file);
+                        std::io::copy(&mut entry, &mut w).map_err(|e| format!("couldn't write {}: {e}", out.display()))?;
+                        std::io::Write::flush(&mut w)?;
+                        drop(w);
+                        #[cfg(unix)]
+                        if *exec {
+                            use std::os::unix::fs::PermissionsExt;
+                            std::fs::set_permissions(out, std::fs::Permissions::from_mode(0o755))?;
+                        }
+                        #[cfg(not(unix))]
+                        let _ = exec;
+                        done.fetch_add(1, Ordering::SeqCst);
+                    }
+                };
+                if let Err(e) = run() {
+                    stop.store(true, Ordering::SeqCst);
+                    let mut f = failure.lock().unwrap();
+                    if f.is_none() {
+                        *f = Some(e.to_string());
+                    }
+                }
+            });
+        }
+        // Report progress while the workers run.
+        if let Some(rt) = rt {
+            let mut last = std::time::Instant::now();
+            while done.load(Ordering::SeqCst) < total && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if last.elapsed() >= std::time::Duration::from_secs(2) {
+                    last = std::time::Instant::now();
+                    let d = done.load(Ordering::SeqCst);
+                    rt.push(format!("[Rusty Panel] Unpacked {d} of {total} files ({}%)", if total == 0 { 100 } else { d * 100 / total }));
+                }
+            }
+        }
+    });
+    if let Some(e) = failure.into_inner().unwrap() {
+        return Err(e.into());
+    }
+    if let Some(rt) = rt {
+        rt.push(format!("[Rusty Panel] Unpacked {total} files in {:.1} s", started.elapsed().as_secs_f64()));
+    }
     Ok(())
 }
 
@@ -414,9 +555,38 @@ mod tests {
         w.start_file("bedrock_server", o).unwrap();
         w.write_all(b"#!/bin/sh\n").unwrap();
         w.finish().unwrap();
-        extract_bedrock(&zp, dir.path()).unwrap();
+        extract_bedrock(&zp, dir.path(), None).unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("server.properties")).unwrap(), "server-name=Mine\n");
         assert!(dir.path().join("bedrock_server").exists());
-        assert!(!zp.exists());
+    }
+
+    #[test]
+    fn bedrock_unpacks_many_files() {
+        use std::io::Write;
+        let src = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let zp = src.path().join("b.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zp).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        w.add_directory("behavior_packs/", o).unwrap();
+        for i in 0..3000 {
+            w.start_file(format!("behavior_packs/pack{}/item{i}.json", i % 37), o).unwrap();
+            write!(w, "{{\"n\":{i}}}").unwrap();
+        }
+        w.start_file("bedrock_server", o).unwrap();
+        w.write_all(b"#!/bin/sh\n").unwrap();
+        w.finish().unwrap();
+        extract_bedrock(&zp, dir.path(), None).unwrap();
+        for i in [0, 1234, 2999] {
+            let got = std::fs::read_to_string(dir.path().join(format!("behavior_packs/pack{}/item{i}.json", i % 37))).unwrap();
+            assert_eq!(got, format!("{{\"n\":{i}}}"));
+        }
+        let count = walkdir::WalkDir::new(dir.path()).into_iter().filter(|e| e.as_ref().unwrap().file_type().is_file()).count();
+        assert_eq!(count, 3001);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.path().join("bedrock_server")).unwrap().permissions().mode() & 0o111, 0o111);
+        }
     }
 }

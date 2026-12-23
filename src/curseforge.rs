@@ -13,6 +13,38 @@ pub fn base() -> String {
     std::env::var("CURSEFORGE_API_URL").unwrap_or_else(|_| "https://api.curseforge.com".into())
 }
 
+/// How the panel reaches CurseForge: straight with the admin's own key, or through a public proxy without one.
+#[derive(Clone)]
+pub enum Access {
+    Key(String),
+    Proxy(String),
+}
+
+impl Access {
+    fn url(&self) -> String {
+        match self {
+            Access::Key(_) => base(),
+            Access::Proxy(p) => p.trim_end_matches('/').to_string(),
+        }
+    }
+    fn key(&self) -> Option<&str> {
+        match self {
+            Access::Key(k) => Some(k),
+            Access::Proxy(_) => None,
+        }
+    }
+}
+
+/// The admin's key if there is one, otherwise the proxy from Panel settings (if any).
+pub fn access(st: &AppState) -> Option<Access> {
+    if let Some(k) = api_key(st) {
+        return Some(Access::Key(k));
+    }
+    let p = st.store.read(|d| d.settings.curseforge_proxy.clone());
+    let p = p.trim();
+    if p.is_empty() { None } else { Some(Access::Proxy(p.to_string())) }
+}
+
 /// Known game ids, used if the games list can't be read.
 const JAVA_GAME_ID: i64 = 432;
 const BEDROCK_GAME_ID: i64 = 78022;
@@ -61,19 +93,24 @@ pub fn api_key(st: &AppState) -> Option<String> {
     if k.is_empty() { None } else { Some(k) }
 }
 
-async fn get(st: &AppState, key: &str, path_and_query: &str) -> ApiResult<Value> {
-    let resp = st
-        .http
-        .get(format!("{}{}", base(), path_and_query))
-        .header("x-api-key", key)
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(30))
+async fn get(st: &AppState, acc: &Access, path_and_query: &str) -> ApiResult<Value> {
+    let mut req = st.http.get(format!("{}{}", acc.url(), path_and_query)).header("Accept", "application/json").timeout(Duration::from_secs(30));
+    if let Some(k) = acc.key() {
+        req = req.header("x-api-key", k);
+    }
+    let via = if acc.key().is_some() { "CurseForge" } else { "the CurseForge proxy" };
+    let resp = req
         .send()
         .await
-        .map_err(|_| AppError::new(axum::http::StatusCode::BAD_GATEWAY, "Couldn't reach CurseForge. Check that the panel's PC is online."))?;
+        .map_err(|e| AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("Couldn't reach {via} ({})", crate::install::error_chain(&e))))?;
     match resp.status().as_u16() {
-        200 => Ok(resp.json().await.map_err(|e| AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("CurseForge sent something unexpected: {e}")))?),
-        401 | 403 => Err(AppError::bad("CurseForge didn't accept the API key. Check it in Panel settings.")),
+        200 => Ok(resp.json().await.map_err(|e| AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("{via} sent something unexpected: {e}")))?),
+        401 | 403 if acc.key().is_some() => Err(AppError::bad("CurseForge didn't accept the API key. Check it in Panel settings.")),
+        429 => Err(AppError::new(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            format!("{via} is busy right now (too many requests). Wait a minute, or add your own free CurseForge key in Panel settings."),
+        )),
+        401 | 403 => Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, "The CurseForge proxy refused the request. Add your own free CurseForge key in Panel settings.")),
         404 => Err(AppError::not_found("CurseForge doesn't have that")),
         code => Err(AppError::new(axum::http::StatusCode::BAD_GATEWAY, format!("CurseForge answered with an error ({code})"))),
     }
@@ -87,7 +124,7 @@ fn edition_key(e: Edition) -> &'static str {
 }
 
 /// Find CurseForge's game id for the edition and its classes (Plugins, Addons...).
-async fn game_and_classes(st: &AppState, key: &str, edition: Edition) -> ApiResult<(i64, HashMap<String, i64>)> {
+async fn game_and_classes(st: &AppState, key: &Access, edition: Edition) -> ApiResult<(i64, HashMap<String, i64>)> {
     let slug = edition_key(edition);
     if let Some(c) = st.curseforge.classes.lock().unwrap().get(slug) {
         return Ok(c.clone());
@@ -164,7 +201,7 @@ pub fn parse_search(v: &Value) -> Vec<Value> {
 }
 
 pub async fn search(st: &AppState, cfg: &ServerConfig, q: &str, kind: &str, offset: u32) -> ApiResult<Value> {
-    let key = api_key(st).ok_or_else(no_key)?;
+    let key = access(st).ok_or_else(no_key)?;
     let (game_id, classes) = game_and_classes(st, &key, cfg.edition).await?;
     let class_id = class_for(cfg.edition, kind, &classes).ok_or_else(|| AppError::bad("CurseForge has no section for that kind of add-on"))?;
     let mut url = format!(
@@ -202,7 +239,7 @@ pub async fn download(st: &AppState, cfg: &ServerConfig, mod_id: &str, kind: &st
     if mod_id.is_empty() || !mod_id.chars().all(|c| c.is_ascii_digit()) {
         return Err(AppError::bad("That isn't a CurseForge project"));
     }
-    let key = api_key(st).ok_or_else(no_key)?;
+    let key = access(st).ok_or_else(no_key)?;
     let mut url = format!("/v1/mods/{mod_id}/files?pageSize=50");
     if let Some(v) = version_filter(cfg) {
         url.push_str(&format!("&gameVersion={}", urlencoding::encode(&v)));
@@ -222,21 +259,23 @@ pub async fn download(st: &AppState, cfg: &ServerConfig, mod_id: &str, kind: &st
         }
         Err(_) => return Err(AppError::bad(format!("No file of this add-on fits {} {}", cfg.flavor, cfg.version))),
     };
-    let bytes = st
-        .http
-        .get(&file_url)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(crate::error::upstream("CurseForge"))?
-        .bytes()
-        .await
-        .map_err(crate::error::upstream("CurseForge"))?;
+    // CurseForge's file servers want the key with every download.
+    let mut req = st.http.get(&file_url);
+    if let Some(k) = key.key() {
+        req = req.header("x-api-key", k);
+    }
+    let resp = req.send().await.map_err(crate::error::upstream("CurseForge"))?;
+    if matches!(resp.status().as_u16(), 401 | 403) && key.key().is_none() {
+        return Err(AppError::bad(
+            "CurseForge now needs an API key to download files. Add your free key in Panel settings, or download the file on the CurseForge site and use Upload.",
+        ));
+    }
+    let bytes = resp.error_for_status().map_err(crate::error::upstream("CurseForge"))?.bytes().await.map_err(crate::error::upstream("CurseForge"))?;
     Ok((bytes.to_vec(), name))
 }
 
 fn no_key() -> AppError {
-    AppError::bad("CurseForge needs an API key. An admin can add one in Panel settings.")
+    AppError::bad("CurseForge is off: there's no API key and no proxy in Panel settings.")
 }
 
 #[cfg(test)]

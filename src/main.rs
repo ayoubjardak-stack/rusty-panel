@@ -104,6 +104,7 @@ pub fn router(state: AppState) -> Router {
         .route("/servers/{id}/command", post(api::command))
         .route("/servers/{id}/reinstall", post(api::reinstall))
         .route("/servers/{id}/install-upload", post(api::install_upload))
+        .route("/servers/{id}/cancel", post(api::cancel_install))
         .route("/servers/{id}/console", get(api::console_ws))
         .route("/servers/{id}/players", get(api::known_players).post(api::player_action))
         .route("/servers/{id}/properties", get(api::get_properties).put(api::put_properties))
@@ -156,11 +157,69 @@ pub fn build_state(data_dir: PathBuf) -> store::anyhow_lite::Result<AppState> {
     })))
 }
 
+/// Copy servers and settings from an older data folder once, when the data folder is still new.
+///
+/// docker-compose.yml keeps servers in a Docker volume, which is much faster on Windows than a
+/// shared Windows folder. The old `./data` folder is shown to the panel read-only at RUSTY_IMPORT
+/// and copied over on the first start. The old folder is left as it was.
+fn import_old_data(from: &std::path::Path, to: &std::path::Path) {
+    if to.join("panel.json").exists() || !from.join("panel.json").exists() {
+        return;
+    }
+    tracing::info!("Copying your servers from {} into the Docker volume. This happens once and can take a few minutes...", from.display());
+    let started = std::time::Instant::now();
+    let (mut files, mut bytes, mut last) = (0u64, 0u64, std::time::Instant::now());
+    for entry in walkdir::WalkDir::new(from).into_iter().filter_map(|e| e.ok()) {
+        let Ok(rel) = entry.path().strip_prefix(from) else { continue };
+        if rel.as_os_str().is_empty() || rel.starts_with("tmp") || rel == std::path::Path::new("panel.json") {
+            continue;
+        }
+        let out = to.join(rel);
+        let ok = if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&out).is_ok()
+        } else if entry.file_type().is_file() {
+            if let Some(p) = out.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            match std::fs::copy(entry.path(), &out) {
+                Ok(n) => {
+                    files += 1;
+                    bytes += n;
+                    #[cfg(unix)]
+                    if let Ok(m) = entry.metadata() {
+                        let _ = std::fs::set_permissions(&out, m.permissions());
+                    }
+                    true
+                }
+                Err(_) => false,
+            }
+        } else {
+            true
+        };
+        if !ok {
+            tracing::warn!("Couldn't copy {}", entry.path().display());
+        }
+        if last.elapsed() >= std::time::Duration::from_secs(5) {
+            last = std::time::Instant::now();
+            tracing::info!("Copied {files} files ({} MB) so far...", bytes / 1_048_576);
+        }
+    }
+    // panel.json goes last, so a copy that was cut off is started again next time.
+    let _ = std::fs::remove_file(to.join("panel.json"));
+    match std::fs::copy(from.join("panel.json"), to.join("panel.json")) {
+        Ok(_) => tracing::info!("Copied {files} files ({} MB) in {:.0} s. Your old data folder was left as it was.", bytes / 1_048_576, started.elapsed().as_secs_f64()),
+        Err(e) => tracing::warn!("Couldn't copy panel.json: {e}"),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     let data_dir = PathBuf::from(std::env::var("RUSTY_DATA").unwrap_or_else(|_| "./data".into()));
     let port: u16 = std::env::var("RUSTY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8000);
+    if let Ok(from) = std::env::var("RUSTY_IMPORT") {
+        import_old_data(std::path::Path::new(&from), &data_dir);
+    }
     let state = match build_state(data_dir.clone()) {
         Ok(s) => s,
         Err(e) => {

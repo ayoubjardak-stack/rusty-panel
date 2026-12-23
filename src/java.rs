@@ -98,6 +98,7 @@ pub async fn resolve(cfg: &ServerConfig, rt: &Runtime) -> String {
         None => crate::runtime::java_bin(),
         Some(major) => match ensure(major, rt).await {
             Ok(p) => p,
+            Err(e) if e.to_string() == crate::install::CANCELLED => crate::runtime::java_bin(),
             Err(e) => {
                 rt.push(format!("[Rusty Panel] Couldn't get Java {major}: {e}. Trying the Java that came with the panel instead."));
                 crate::runtime::java_bin()

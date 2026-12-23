@@ -269,7 +269,12 @@ async fn run_logged(rt: &Runtime, dir: &Path, program: &str, args: &[String]) ->
     let mut elines = BufReader::new(err).lines();
     let mut shown = 0usize;
     loop {
+        if rt.cancel_requested() {
+            let _ = child.kill().await;
+            return Err(crate::install::CANCELLED.into());
+        }
         tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
             l = lines.next_line() => match l {
                 Ok(Some(l)) => { if shown < 400 { rt.push(l); shown += 1; } }
                 _ => break,

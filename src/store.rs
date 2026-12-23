@@ -99,6 +99,12 @@ pub struct Schedule {
     pub next_run: i64,
     #[serde(default)]
     pub last_run: Option<i64>,
+    /// Runs one time only, then turns itself off.
+    #[serde(default)]
+    pub once: bool,
+    /// Tell players in chat 30 seconds before a restart or stop.
+    #[serde(default)]
+    pub warn: bool,
 }
 
 impl Schedule {
@@ -172,6 +178,9 @@ pub struct Settings {
     /// Key for api.curseforge.com, from console.curseforge.com. Never sent to the browser.
     #[serde(default)]
     pub curseforge_api_key: String,
+    /// Used for CurseForge when no key is set. Empty turns CurseForge off without a key.
+    #[serde(default = "default_cf_proxy")]
+    pub curseforge_proxy: String,
     #[serde(default = "default_panel_name")]
     pub panel_name: String,
     /// "dark" or "light"
@@ -186,6 +195,10 @@ pub struct Settings {
     /// How many backups to keep per server; older ones are deleted. 0 keeps all.
     #[serde(default)]
     pub max_backups: u32,
+}
+
+pub fn default_cf_proxy() -> String {
+    "https://cfproxy.fly.dev".into()
 }
 
 fn default_panel_name() -> String {
@@ -206,6 +219,7 @@ impl Default for Settings {
         Settings {
             bedrock_catalog: default_catalog(),
             curseforge_api_key: String::new(),
+            curseforge_proxy: default_cf_proxy(),
             panel_name: default_panel_name(),
             theme: default_theme(),
             accent: default_accent(),
