@@ -1,0 +1,26 @@
+# syntax=docker/dockerfile:1
+# Rusty Panel: build the Rust binary, then run it on a Java 21 image that can also run Bedrock.
+FROM rust:1-slim-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY web ./web
+# The optional "ca" secret is only for building behind a company proxy; normal builds skip it.
+RUN --mount=type=secret,id=ca,required=false \
+    if [ -f /run/secrets/ca ]; then export CARGO_HTTP_CAINFO=/run/secrets/ca; fi; \
+    cargo build --release --locked
+
+FROM eclipse-temurin:21-jre
+# curl brings libcurl, which the Bedrock Dedicated Server needs. tini forwards stop signals.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl tini unzip \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/rusty-panel /usr/local/bin/rusty-panel
+ENV RUSTY_DATA=/data \
+    RUSTY_PORT=8000
+VOLUME /data
+WORKDIR /data
+# Panel, Java servers (TCP), Bedrock servers (UDP)
+EXPOSE 8000 25565-25575 19132-19141/udp
+HEALTHCHECK --interval=30s --timeout=5s CMD curl -fs http://localhost:8000/healthz || exit 1
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/rusty-panel"]

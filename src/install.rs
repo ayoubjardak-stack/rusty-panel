@@ -1,0 +1,304 @@
+//! Download server software: Vanilla and Paper for Java, Mojang's Bedrock Dedicated Server.
+
+use crate::runtime::{set_properties, Runtime};
+use crate::store::anyhow_lite::Result;
+use futures_util::StreamExt;
+use serde_json::Value;
+use std::io::Read;
+use std::path::Path;
+use tokio::io::AsyncWriteExt;
+
+pub const MOJANG_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+pub const PAPER_API: &str = "https://fill.papermc.io/v3/projects/paper";
+pub const BEDROCK_LINKS: &str = "https://net-secondary.web.minecraft-services.net/api/v1.0/download/links";
+
+pub fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("RustyPanel/", env!("CARGO_PKG_VERSION"), " (https://github.com/ayoubjardak-stack/rusty-panel)"))
+        .build()
+        .expect("http client")
+}
+
+async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value> {
+    let host = url.split('/').nth(2).unwrap_or(url).to_string();
+    let r = http.get(url).send().await.map_err(|_| format!("couldn't reach {host}. Check that the panel's PC is online."))?;
+    let r = r.error_for_status().map_err(|e| format!("{host} answered with an error ({})", e.status().map(|s| s.to_string()).unwrap_or_default()))?;
+    Ok(r.json().await?)
+}
+
+/// Versions that can be installed for a flavor, newest first.
+pub async fn versions(http: &reqwest::Client, flavor: &str) -> Result<Vec<String>> {
+    match flavor {
+        "vanilla" => {
+            let v = get_json(http, MOJANG_MANIFEST).await?;
+            Ok(parse_mojang_releases(&v))
+        }
+        "paper" => {
+            let v = get_json(http, PAPER_API).await?;
+            Ok(parse_paper_versions(&v))
+        }
+        "bedrock" => Ok(vec!["latest".into()]),
+        _ => Ok(vec![]),
+    }
+}
+
+pub fn parse_mojang_releases(v: &Value) -> Vec<String> {
+    v["versions"]
+        .as_array()
+        .map(|a| a.iter().filter(|x| x["type"] == "release").filter_map(|x| x["id"].as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+pub fn parse_paper_versions(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = v["versions"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x["version"]["id"].as_str().or_else(|| x.as_str()).map(String::from))
+                .filter(|id| !id.contains("pre") && !id.contains("rc"))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Fallback for the older shape {"versions": {"1.21": ["1.21.4", ...]}}.
+    if out.is_empty() {
+        if let Some(map) = v["versions"].as_object() {
+            for list in map.values() {
+                if let Some(a) = list.as_array() {
+                    out.extend(a.iter().filter_map(|x| x.as_str().map(String::from)).filter(|id| id.split('.').all(|p| p.parse::<u32>().is_ok())));
+                }
+            }
+            out.sort_by(|a, b| cmp_versions(b, a));
+        }
+    }
+    out
+}
+
+/// The newest stable build's download link (or the newest build if none is stable).
+pub fn pick_paper_build(builds: &Value) -> Option<String> {
+    let arr = builds.as_array()?;
+    let url = |b: &Value| b["downloads"]["server:default"]["url"].as_str().map(String::from);
+    let newest = |stable: bool| {
+        arr.iter()
+            .filter(|b| !stable || b["channel"].as_str().map(|c| c.eq_ignore_ascii_case("stable")).unwrap_or(false))
+            .filter(|b| url(b).is_some())
+            .max_by_key(|b| b["id"].as_i64().unwrap_or(0))
+    };
+    newest(true).or_else(|| newest(false)).and_then(url)
+}
+
+fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let pa: Vec<u32> = a.split('.').filter_map(|x| x.parse().ok()).collect();
+    let pb: Vec<u32> = b.split('.').filter_map(|x| x.parse().ok()).collect();
+    pa.cmp(&pb)
+}
+
+async fn latest_mojang(http: &reqwest::Client) -> Result<String> {
+    let v = get_json(http, MOJANG_MANIFEST).await?;
+    Ok(v["latest"]["release"].as_str().ok_or("Mojang didn't list a latest release")?.to_string())
+}
+
+async fn java_jar_url(http: &reqwest::Client, flavor: &str, version: &str) -> Result<(String, String)> {
+    match flavor {
+        "vanilla" => {
+            let version = if version == "latest" || version.is_empty() { latest_mojang(http).await? } else { version.to_string() };
+            let manifest = get_json(http, MOJANG_MANIFEST).await?;
+            let url = manifest["versions"]
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["id"] == version.as_str()))
+                .and_then(|x| x["url"].as_str())
+                .ok_or_else(|| format!("Minecraft {version} wasn't found"))?
+                .to_string();
+            let meta = get_json(http, &url).await?;
+            let jar = meta["downloads"]["server"]["url"].as_str().ok_or_else(|| format!("Minecraft {version} has no server download"))?;
+            Ok((jar.to_string(), version))
+        }
+        "paper" => {
+            let version = if version == "latest" || version.is_empty() {
+                versions(http, "paper").await?.into_iter().next().ok_or("Paper listed no versions")?
+            } else {
+                version.to_string()
+            };
+            let builds = get_json(http, &format!("{PAPER_API}/versions/{version}/builds")).await?;
+            let url = pick_paper_build(&builds).ok_or_else(|| format!("Paper {version} has no build to download"))?;
+            Ok((url, version))
+        }
+        other => Err(format!("Rusty Panel can't download '{other}' servers. Upload server.jar in Files instead.").into()),
+    }
+}
+
+async fn download_to(http: &reqwest::Client, url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
+    let host = url.split('/').nth(2).unwrap_or(url).to_string();
+    let resp = http.get(url).send().await.map_err(|_| format!("couldn't reach {host}"))?;
+    let resp = resp.error_for_status().map_err(|e| format!("{host} answered with an error ({})", e.status().map(|s| s.to_string()).unwrap_or_default()))?;
+    let total = resp.content_length();
+    let tmp = dest.with_extension("part");
+    let mut file = tokio::fs::File::create(&tmp).await?;
+    let mut stream = resp.bytes_stream();
+    let mut got: u64 = 0;
+    let mut last_report = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        got += chunk.len() as u64;
+        file.write_all(&chunk).await?;
+        if got - last_report > 8 * 1024 * 1024 {
+            last_report = got;
+            match total {
+                Some(t) => rt.push(format!("[Rusty Panel] Downloaded {} of {} MB", got / 1_048_576, t / 1_048_576)),
+                None => rt.push(format!("[Rusty Panel] Downloaded {} MB", got / 1_048_576)),
+            }
+        }
+    }
+    file.flush().await?;
+    drop(file);
+    tokio::fs::rename(&tmp, dest).await?;
+    Ok(())
+}
+
+/// Install (or update) a Java server jar. Returns the exact version installed.
+pub async fn install_java(http: &reqwest::Client, flavor: &str, version: &str, dir: &Path, port: u16, rt: &Runtime) -> Result<String> {
+    let (url, exact) = java_jar_url(http, flavor, version).await?;
+    rt.push(format!("[Rusty Panel] Downloading {flavor} {exact}..."));
+    download_to(http, &url, &dir.join("server.jar"), rt).await?;
+    if !dir.join("server.properties").exists() {
+        set_properties(&dir.join("server.properties"), &[("server-port", port.to_string()), ("motd", "A Rusty Panel server".into())])?;
+    }
+    Ok(exact)
+}
+
+pub const BEDROCK_PAGE: &str = "https://www.minecraft.net/en-us/download/server/bedrock";
+
+pub fn bedrock_url_from_page(page: &str) -> Option<String> {
+    let os = if cfg!(windows) { "bin-win" } else { "bin-linux" };
+    let start = page.find(&format!("https://www.minecraft.net/bedrockdedicatedserver/{os}/bedrock-server-"))?;
+    let rest = &page[start..];
+    let end = rest.find(".zip")? + 4;
+    Some(rest[..end].to_string())
+}
+
+pub fn bedrock_linux_url(v: &Value) -> Option<String> {
+    let links = v["result"]["links"].as_array()?;
+    let want = if cfg!(windows) { "serverBedrockWindows" } else { "serverBedrockLinux" };
+    links.iter().find(|l| l["downloadType"] == want).and_then(|l| l["downloadUrl"].as_str()).map(String::from)
+}
+
+/// Files a Bedrock update must never overwrite.
+const BEDROCK_KEEP: &[&str] = &["server.properties", "allowlist.json", "permissions.json", "whitelist.json"];
+
+/// Install (or update) the Bedrock Dedicated Server. Returns the version from the file name.
+pub async fn install_bedrock(http: &reqwest::Client, dir: &Path, port: u16, rt: &Runtime) -> Result<String> {
+    let url = match get_json(http, BEDROCK_LINKS).await.ok().and_then(|l| bedrock_linux_url(&l)) {
+        Some(u) => u,
+        None => {
+            // Fall back to reading the link from minecraft.net's download page.
+            let page = http.get(BEDROCK_PAGE).header("Accept-Language", "en-US").send().await.map_err(|_| "couldn't reach minecraft.net")?.text().await?;
+            bedrock_url_from_page(&page).ok_or("couldn't find the Bedrock server download on minecraft.net")?
+        }
+    };
+    let version = url.rsplit('/').next().unwrap_or("").trim_start_matches("bedrock-server-").trim_end_matches(".zip").to_string();
+    rt.push(format!("[Rusty Panel] Downloading Bedrock Dedicated Server {version}..."));
+    let zip_path = dir.join("bedrock-download.zip");
+    download_to(http, &url, &zip_path, rt).await?;
+    rt.push("[Rusty Panel] Unpacking...");
+    let d = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || extract_bedrock(&zip_path, &d)).await??;
+    set_properties(&dir.join("server.properties"), &[("server-port", port.to_string()), ("server-portv6", (port as u32 + 1).min(65535).to_string())])?;
+    Ok(version)
+}
+
+pub fn extract_bedrock(zip_path: &Path, dir: &Path) -> Result<()> {
+    let file = std::fs::File::open(zip_path)?;
+    let mut zip = zip::ZipArchive::new(file)?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let out = dir.join(&rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out)?;
+            continue;
+        }
+        let name = rel.to_string_lossy().to_string();
+        if BEDROCK_KEEP.contains(&name.as_str()) && out.exists() {
+            continue;
+        }
+        if let Some(p) = out.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf)?;
+        std::fs::write(&out, buf)?;
+        #[cfg(unix)]
+        if name == "bedrock_server" {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    std::fs::remove_file(zip_path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn mojang_releases_only() {
+        let v = json!({"latest":{"release":"1.21.4"},"versions":[{"id":"24w01a","type":"snapshot"},{"id":"1.21.4","type":"release"},{"id":"1.21.3","type":"release"}]});
+        assert_eq!(parse_mojang_releases(&v), vec!["1.21.4", "1.21.3"]);
+    }
+
+    #[test]
+    fn paper_versions_both_shapes() {
+        let v3 = json!({"versions":[{"version":{"id":"1.21.4"}},{"version":{"id":"1.21.4-rc1"}},{"version":{"id":"1.21.3"}}]});
+        assert_eq!(parse_paper_versions(&v3), vec!["1.21.4", "1.21.3"]);
+        let old = json!({"versions":{"1.20":["1.20.1","1.20.6"],"1.21":["1.21.4"]}});
+        assert_eq!(parse_paper_versions(&old), vec!["1.21.4", "1.20.6", "1.20.1"]);
+    }
+
+    #[test]
+    fn paper_build_pick() {
+        let b = json!([{"id":10,"channel":"STABLE","downloads":{"server:default":{"url":"https://x/10.jar"}}},
+                       {"id":12,"channel":"STABLE","downloads":{"server:default":{"url":"https://x/12.jar"}}},
+                       {"id":13,"channel":"ALPHA","downloads":{"server:default":{"url":"https://x/13.jar"}}}]);
+        assert_eq!(pick_paper_build(&b).as_deref(), Some("https://x/12.jar"));
+        let only_alpha = json!([{"id":3,"channel":"ALPHA","downloads":{"server:default":{"url":"https://x/3.jar"}}}]);
+        assert_eq!(pick_paper_build(&only_alpha).as_deref(), Some("https://x/3.jar"));
+        let v3 = json!({"project":{"id":"paper"},"versions":{"1.21":["1.21.4","1.21.4-rc1","1.21"],"1.20":["1.20.6"]}});
+        assert_eq!(parse_paper_versions(&v3), vec!["1.21.4", "1.21", "1.20.6"]);
+    }
+
+    #[test]
+    fn bedrock_page_link() {
+        let page = r#"<a href="https://www.minecraft.net/bedrockdedicatedserver/bin-win/bedrock-server-1.21.50.07.zip">w</a><a href="https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-1.21.50.07.zip">l</a>"#;
+        if !cfg!(windows) {
+            assert_eq!(bedrock_url_from_page(page).as_deref(), Some("https://www.minecraft.net/bedrockdedicatedserver/bin-linux/bedrock-server-1.21.50.07.zip"));
+        }
+    }
+
+    #[test]
+    fn bedrock_link() {
+        let v = json!({"result":{"links":[{"downloadType":"serverBedrockWindows","downloadUrl":"https://x/w.zip"},{"downloadType":"serverBedrockLinux","downloadUrl":"https://x/bedrock-server-1.21.50.07.zip"}]}});
+        if !cfg!(windows) {
+            assert_eq!(bedrock_linux_url(&v).as_deref(), Some("https://x/bedrock-server-1.21.50.07.zip"));
+        }
+    }
+
+    #[test]
+    fn bedrock_update_keeps_config() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("server.properties"), "server-name=Mine\n").unwrap();
+        let zp = dir.path().join("b.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zp).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("server.properties", o).unwrap();
+        w.write_all(b"server-name=Default\n").unwrap();
+        w.start_file("bedrock_server", o).unwrap();
+        w.write_all(b"#!/bin/sh\n").unwrap();
+        w.finish().unwrap();
+        extract_bedrock(&zp, dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("server.properties")).unwrap(), "server-name=Mine\n");
+        assert!(dir.path().join("bedrock_server").exists());
+        assert!(!zp.exists());
+    }
+}
