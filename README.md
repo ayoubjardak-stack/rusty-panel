@@ -28,6 +28,14 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
   - Bedrock: add-ons, texture packs and maps from CurseForge (the default source), a catalog of add-ons from GitHub releases (admins can add more), and upload of `.mcaddon`, `.mcpack` and `.mcworld` files. Packs are unpacked and turned on for the world automatically.
 - **Update Center**: change the Java version, get the newest Bedrock server, or upload server files yourself (a Bedrock server zip from minecraft.net, or any server jar).
 - **Config**: name, port, memory, Java arguments, start command, stop command, autostart delay, shutdown timeout, ignored crash exit codes, old log cleanup, auto start, crash detection, total player count, public status page and a `server.properties` editor.
+- **Webhooks**: messages in Discord, or any app that takes JSON webhooks, when a server starts, stops, crashes, makes a backup or gets updated, or a player joins or leaves. Each webhook can be for some servers or all, and has a Test button.
+- **Import a server**: bring in a server you already have, like one from Crafty, from a zip of its folder or from a folder you copy into `data` next to `docker-compose.yml`.
+- **Clone a server**: copy a stopped server with its worlds, config and schedules onto a new port.
+- **Audit log**: who signed in, started, stopped, sent commands, changed files, config, users or settings, and when.
+- **Two-factor sign-in**: codes from an authenticator app, with one-time recovery codes. Too many wrong tries pause sign-in for that user for 10 minutes.
+- **API keys**: let scripts and bots use the panel's API with `Authorization: Bearer <key>`.
+- **Permissions**: for each normal user, pick what they can do on their servers: start and stop, console commands, players, files, backups, schedules, config, add-ons and updates.
+- **Backup options**: leave folders or file types out of backups, turn compression off for speed, and back up before every update.
 - **HTTPS** like Crafty: a self-signed certificate out of the box, or your own one from Panel settings.
 - **Panel settings**: panel name, dark or light theme, accent colour, memory for new servers, how many backups to keep, the CurseForge key or proxy, and the Bedrock catalog.
 - **Users and logins**: admin and user roles, per-server access for users, password changes. Passwords are stored with Argon2.
@@ -46,7 +54,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 
 Your servers, backups and settings are kept in a Docker volume called `rusty-data`. On Windows this is much faster than a normal folder, so servers install and start quicker. Open and download your files with the panel's **Files** and **Backups** tabs.
 
-If you used an older Rusty Panel that kept everything in the `data` folder, the first start copies it into the volume for you (the `docker compose logs` show the progress). The `data` folder is left as it was, so you can delete it once everything works. To keep using the `data` folder instead, put `DATA_DIR=./data` in a `.env` file (see `.env.example`).
+If you used an older Rusty Panel that kept everything in the `data` folder, the first start copies it into the volume for you. The panel's page shows the progress while it copies, and opens by itself when it's done. The `data` folder is left as it was, so you can delete it once everything works. To keep using the `data` folder instead, put `DATA_DIR=./data` in a `.env` file (see `.env.example`).
 
 ### Ports
 

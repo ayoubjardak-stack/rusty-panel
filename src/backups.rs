@@ -28,17 +28,37 @@ fn valid_name(name: &str) -> ApiResult<()> {
     }
 }
 
-pub fn zip_dir(src: &Path, dest: &Path) -> crate::store::anyhow_lite::Result<()> {
+/// Is this path (like "logs/latest.log") left out by one of the patterns?
+/// A pattern is a folder or file path ("logs", "plugins/dynmap/web"), or "*.ext" for a file type.
+pub fn excluded(rel: &str, patterns: &[String]) -> bool {
+    patterns.iter().map(|p| p.trim().trim_matches('/').replace('\\', "/")).filter(|p| !p.is_empty()).any(|p| {
+        if let Some(ext) = p.strip_prefix("*.") {
+            rel.rsplit('/').next().map(|f| f.to_lowercase().ends_with(&format!(".{}", ext.to_lowercase()))).unwrap_or(false)
+        } else {
+            rel == p || rel.starts_with(&format!("{p}/"))
+        }
+    })
+}
+
+pub fn zip_dir(src: &Path, dest: &Path, exclude: &[String], compress: bool) -> crate::store::anyhow_lite::Result<()> {
     let tmp = dest.with_extension("zip.part");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&tmp)?);
-    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
-    for entry in walkdir::WalkDir::new(src).follow_links(false) {
+    let method = if compress { zip::CompressionMethod::Deflated } else { zip::CompressionMethod::Stored };
+    let opts = zip::write::SimpleFileOptions::default().compression_method(method).large_file(true);
+    let mut walk = walkdir::WalkDir::new(src).follow_links(false).into_iter();
+    while let Some(entry) = walk.next() {
         let entry = entry?;
         let rel = entry.path().strip_prefix(src)?;
         if rel.as_os_str().is_empty() || entry.file_type().is_symlink() {
             continue;
         }
         let name = rel.to_string_lossy().replace('\\', "/");
+        if excluded(&name, exclude) {
+            if entry.file_type().is_dir() {
+                walk.skip_current_dir();
+            }
+            continue;
+        }
         if entry.file_type().is_dir() {
             zip.add_directory(format!("{name}/"), opts)?;
         } else {
@@ -158,7 +178,8 @@ pub async fn make_backup(st: &AppState, cfg: &crate::store::ServerConfig) -> Res
     rt.push(format!("[Rusty Panel] Making backup {name}..."));
     let src = st.server_dir(&cfg.id);
     let dest = dir.join(&name);
-    let result = tokio::task::spawn_blocking(move || zip_dir(&src, &dest)).await.map_err(|e| e.to_string())?;
+    let (exclude, compress) = (cfg.backup_exclude.clone(), cfg.backup_compress);
+    let result = tokio::task::spawn_blocking(move || zip_dir(&src, &dest, &exclude, compress)).await.map_err(|e| e.to_string())?;
     if running {
         let _ = match cfg.edition {
             Edition::Java => rt.send_command("save-on").await,
@@ -167,6 +188,7 @@ pub async fn make_backup(st: &AppState, cfg: &crate::store::ServerConfig) -> Res
     }
     result.map_err(|e| e.to_string())?;
     rt.push(format!("[Rusty Panel] Backup {name} is done."));
+    rt.emit("backup", format!("Backup {name} is done."));
     let keep = st.store.read(|d| d.settings.max_backups) as usize;
     for old in prune(&dir, keep).map_err(|e| e.to_string())? {
         rt.push(format!("[Rusty Panel] Deleted old backup {old} (the panel keeps {keep})."));
@@ -235,7 +257,7 @@ mod tests {
         std::fs::write(src.path().join("server.properties"), "a=b\n").unwrap();
         let out = tempfile::tempdir().unwrap();
         let z = out.path().join("b.zip");
-        zip_dir(src.path(), &z).unwrap();
+        zip_dir(src.path(), &z, &[], true).unwrap();
         let dest = tempfile::tempdir().unwrap();
         unzip_into(&z, dest.path()).unwrap();
         assert_eq!(std::fs::read(dest.path().join("world/region/r.0.0.mca")).unwrap().len(), 100_000);

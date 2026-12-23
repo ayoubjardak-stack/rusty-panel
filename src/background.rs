@@ -34,10 +34,12 @@ async fn crash_supervisor(st: AppState, mut rx: mpsc::UnboundedReceiver<CrashEve
     while let Some((id, code)) = rx.recv().await {
         let Ok(cfg) = st.server(&id) else { continue };
         let rt = st.manager.get(&cfg);
+        let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "none".into());
         if code.map(|c| cfg.ignored_codes().contains(&c)).unwrap_or(false) {
+            rt.emit("stop", format!("The server stopped on its own (exit code {shown})."));
             continue;
         }
-        let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "none".into());
+        rt.emit("crash", format!("The server crashed (exit code {shown}).{}", if cfg.crash_detection { " Rusty Panel is restarting it." } else { "" }));
         if !cfg.crash_detection {
             rt.push(format!("[Rusty Panel] The server stopped on its own (exit code {shown}). Crash detection is off, so it stays stopped."));
             continue;

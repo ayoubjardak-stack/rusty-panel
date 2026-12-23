@@ -7,6 +7,7 @@ mod background;
 mod backups;
 mod curseforge;
 mod error;
+mod events;
 mod files;
 mod flavors;
 mod install;
@@ -80,6 +81,22 @@ macro_rules! asset {
     };
 }
 
+/// Write changes made through the API to the audit log: who, what, and on which server.
+async fn audit_layer(axum::extract::State(st): axum::extract::State<AppState>, req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let method = req.method().as_str().to_string();
+    let path = req.extensions().get::<axum::extract::OriginalUri>().map(|u| u.path().to_string()).unwrap_or_else(|| req.uri().path().to_string());
+    let who = if method == "GET" { None } else { auth::username_for(&st, req.headers()) };
+    let res = next.run(req).await;
+    if let Some(user) = who {
+        if res.status().is_success() {
+            if let Some((what, server)) = events::describe(&method, &path) {
+                events::audit(&st, &user, &what, &server, "");
+            }
+        }
+    }
+    res
+}
+
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/setup", get(auth::setup_status).post(auth::setup))
@@ -94,6 +111,18 @@ pub fn router(state: AppState) -> Router {
         .route("/system", get(api::system))
         .route("/settings", get(api::get_settings).put(api::put_settings))
         .route("/https", get(api::get_https).post(api::put_https))
+        .route("/me/2fa/start", post(auth::twofa_start))
+        .route("/me/2fa/confirm", post(auth::twofa_confirm))
+        .route("/me/2fa/off", post(auth::twofa_off))
+        .route("/me/keys", get(auth::list_keys).post(auth::create_key))
+        .route("/me/keys/{kid}", axum::routing::delete(auth::delete_key))
+        .route("/permissions", get(auth::permissions))
+        .route("/import", get(api::import_sources).post(api::import_server))
+        .route("/servers/{id}/clone", post(api::clone_server))
+        .route("/webhooks", get(api::list_webhooks).post(api::add_webhook))
+        .route("/webhooks/{wid}", axum::routing::put(api::update_webhook).delete(api::delete_webhook))
+        .route("/webhooks/{wid}/test", post(api::test_webhook))
+        .route("/audit", get(api::audit_log))
         .route("/https/reset", post(api::reset_https))
         .route("/versions/{flavor}", get(api::versions))
         .route("/flavors", get(api::flavors))
@@ -126,7 +155,8 @@ pub fn router(state: AppState) -> Router {
         .route("/servers/{id}/addons/install", post(addons::install))
         .route("/servers/{id}/addons/upload", post(addons::upload))
         .route("/servers/{id}/addons/installed", get(addons::installed))
-        .route("/servers/{id}/addons/remove", post(addons::remove));
+        .route("/servers/{id}/addons/remove", post(addons::remove))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), audit_layer));
 
     Router::new()
         .route("/", asset!("index.html", "text/html; charset=utf-8"))
@@ -165,53 +195,138 @@ pub fn build_state(data_dir: PathBuf) -> store::anyhow_lite::Result<AppState> {
 /// docker-compose.yml keeps servers in a Docker volume, which is much faster on Windows than a
 /// shared Windows folder. The old `./data` folder is shown to the panel read-only at RUSTY_IMPORT
 /// and copied over on the first start. The old folder is left as it was.
+static COPIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static COPIED_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn import_needed(from: &std::path::Path, to: &std::path::Path) -> bool {
+    !to.join("panel.json").exists() && from.join("panel.json").exists()
+}
+
+/// What the panel shows while it copies old data on its first start.
+fn busy_router() -> Router {
+    let page = || async {
+        let files = COPIED.load(std::sync::atomic::Ordering::Relaxed);
+        let mb = COPIED_MB.load(std::sync::atomic::Ordering::Relaxed);
+        let html = format!(
+            "<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=3><title>Rusty Panel is getting ready</title>\
+             <style>body{{font-family:system-ui,sans-serif;background:#16181d;color:#e6e6e6;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}}\
+             .c{{max-width:460px;padding:28px;background:#20232a;border-radius:12px;text-align:center}}h1{{font-size:20px}}p{{color:#a0a4ad}}</style></head>\
+             <body><div class=c><h1>Rusty Panel is moving your servers</h1><p>It's copying your servers into its new, faster storage. This happens once and can take a few minutes.</p>\
+             <p><b>{files}</b> files copied ({mb} MB) so far.</p><p>This page opens the panel by itself when it's done.</p></div></body></html>"
+        );
+        ([(header::CACHE_CONTROL, "no-store")], axum::response::Html(html))
+    };
+    Router::new()
+        .route("/healthz", get(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, "copying") }))
+        .route("/api/{*rest}", axum::routing::any(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({ "error": "Rusty Panel is copying your servers. Try again in a minute." }))) }))
+        .fallback(page)
+}
+
+/// Leave out what the panel makes again by itself: downloaded Java, temp files, and server logs.
+fn skip_on_import(rel: &std::path::Path) -> bool {
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+    match parts.first().map(String::as_str) {
+        Some("tmp") | Some("java") | Some("certs") => true,
+        Some("panel.json") if parts.len() == 1 => true,
+        // servers/<id>/logs and servers/<id>/crash-reports
+        Some("servers") => parts.len() >= 3 && (parts[2] == "logs" || parts[2] == "crash-reports"),
+        _ => false,
+    }
+}
+
 fn import_old_data(from: &std::path::Path, to: &std::path::Path) {
-    if to.join("panel.json").exists() || !from.join("panel.json").exists() {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    if !import_needed(from, to) {
         return;
     }
     tracing::info!("Copying your servers from {} into the Docker volume. This happens once and can take a few minutes...", from.display());
     let started = std::time::Instant::now();
-    let (mut files, mut bytes, mut last) = (0u64, 0u64, std::time::Instant::now());
-    for entry in walkdir::WalkDir::new(from).into_iter().filter_map(|e| e.ok()) {
+    // List everything first, and make the folders.
+    let mut jobs: Vec<(std::path::PathBuf, std::path::PathBuf, u64)> = Vec::new();
+    let mut walk = walkdir::WalkDir::new(from).into_iter();
+    while let Some(Ok(entry)) = walk.next() {
         let Ok(rel) = entry.path().strip_prefix(from) else { continue };
-        if rel.as_os_str().is_empty() || rel.starts_with("tmp") || rel == std::path::Path::new("panel.json") {
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        if skip_on_import(rel) {
+            if entry.file_type().is_dir() {
+                walk.skip_current_dir();
+            }
             continue;
         }
         let out = to.join(rel);
-        let ok = if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&out).is_ok()
+        if entry.file_type().is_dir() {
+            let _ = std::fs::create_dir_all(&out);
         } else if entry.file_type().is_file() {
-            if let Some(p) = out.parent() {
-                let _ = std::fs::create_dir_all(p);
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            // Already copied by an earlier start that was cut off.
+            if std::fs::metadata(&out).map(|m| m.len() == size).unwrap_or(false) {
+                continue;
             }
-            match std::fs::copy(entry.path(), &out) {
-                Ok(n) => {
-                    files += 1;
-                    bytes += n;
-                    #[cfg(unix)]
-                    if let Ok(m) = entry.metadata() {
-                        let _ = std::fs::set_permissions(&out, m.permissions());
-                    }
-                    true
-                }
-                Err(_) => false,
-            }
-        } else {
-            true
-        };
-        if !ok {
-            tracing::warn!("Couldn't copy {}", entry.path().display());
-        }
-        if last.elapsed() >= std::time::Duration::from_secs(5) {
-            last = std::time::Instant::now();
-            tracing::info!("Copied {files} files ({} MB) so far...", bytes / 1_048_576);
+            jobs.push((entry.path().to_path_buf(), out, size));
         }
     }
+    tracing::info!("{} files to copy.", jobs.len());
+    // Copy with many threads: each file over a shared Windows folder is slow, but they can overlap.
+    let next = AtomicUsize::new(0);
+    let (files, bytes, failed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..16 {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                let Some((src, out, size)) = jobs.get(i) else { break };
+                if let Some(p) = out.parent() {
+                    let _ = std::fs::create_dir_all(p);
+                }
+                match std::fs::copy(src, out) {
+                    Ok(_) => {
+                        #[cfg(unix)]
+                        if let Ok(m) = std::fs::metadata(src) {
+                            let _ = std::fs::set_permissions(out, m.permissions());
+                        }
+                        let f = files.fetch_add(1, Ordering::Relaxed) + 1;
+                        let b = bytes.fetch_add(*size, Ordering::Relaxed) + size;
+                        COPIED.store(f, Ordering::Relaxed);
+                        COPIED_MB.store(b / 1_048_576, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        failed.fetch_add(1, Ordering::Relaxed);
+                        tracing::warn!("Couldn't copy {}: {e}", src.display());
+                    }
+                }
+            });
+        }
+        let mut last = std::time::Instant::now();
+        while next.load(Ordering::SeqCst) < jobs.len() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if last.elapsed() >= std::time::Duration::from_secs(5) {
+                last = std::time::Instant::now();
+                tracing::info!("Copied {} of {} files ({} MB) so far...", files.load(Ordering::Relaxed), jobs.len(), bytes.load(Ordering::Relaxed) / 1_048_576);
+            }
+        }
+    });
+    let (files, bytes, failed) = (files.into_inner(), bytes.into_inner(), failed.into_inner());
+    if failed > 0 {
+        tracing::warn!("{failed} files couldn't be copied. The panel starts anyway; the Docker logs above list them.");
+    }
     // panel.json goes last, so a copy that was cut off is started again next time.
-    let _ = std::fs::remove_file(to.join("panel.json"));
     match std::fs::copy(from.join("panel.json"), to.join("panel.json")) {
         Ok(_) => tracing::info!("Copied {files} files ({} MB) in {:.0} s. Your old data folder was left as it was.", bytes / 1_048_576, started.elapsed().as_secs_f64()),
         Err(e) => tracing::warn!("Couldn't copy panel.json: {e}"),
+    }
+}
+
+static APP: std::sync::OnceLock<Router> = std::sync::OnceLock::new();
+static STATE: std::sync::OnceLock<AppState> = std::sync::OnceLock::new();
+
+/// Every request goes to the panel once it's ready, and to the progress page before that.
+async fn dispatch(req: axum::extract::Request) -> axum::response::Response {
+    use tower::ServiceExt;
+    let app = APP.get().cloned().unwrap_or_else(busy_router);
+    match app.oneshot(req).await {
+        Ok(r) => r,
+        Err(e) => match e {},
     }
 }
 
@@ -220,8 +335,45 @@ async fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     let data_dir = PathBuf::from(std::env::var("RUSTY_DATA").unwrap_or_else(|_| "./data".into()));
     let port: u16 = std::env::var("RUSTY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8000);
+    // Open the port first, so the browser always gets an answer, even while the panel gets ready.
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = tokio::net::TcpListener::bind(addr).await.expect("bind the panel port");
+    let _ = std::fs::create_dir_all(&data_dir);
+    let tls = if tls::wanted() {
+        match tls::init(&data_dir) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                tracing::warn!("HTTPS is off because the certificate couldn't be loaded: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let front = Router::new().fallback(dispatch);
+    let shutdown = async {
+        shutdown_signal().await;
+        if let Some(st) = STATE.get() {
+            tracing::info!("Stopping all servers before exit...");
+            let servers = st.store.read(|d| d.servers.clone());
+            let stops = servers.iter().map(|cfg| st.manager.stop(cfg, Some(Duration::from_secs(45))));
+            futures_util::future::join_all(stops).await;
+        }
+    };
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let server = tokio::spawn(async move {
+        match tls {
+            Some(t) => tls::serve(listener, front, t, shutdown).await,
+            None => axum::serve(listener, front).with_graceful_shutdown(shutdown).await.expect("panel server"),
+        }
+    });
+
     if let Ok(from) = std::env::var("RUSTY_IMPORT") {
-        import_old_data(std::path::Path::new(&from), &data_dir);
+        let (f, d) = (PathBuf::from(from), data_dir.clone());
+        if import_needed(&f, &d) {
+            tracing::info!("The panel at {scheme}://localhost:{port} shows the copy's progress until it's done.");
+            let _ = tokio::task::spawn_blocking(move || import_old_data(&f, &d)).await;
+        }
     }
     let state = match build_state(data_dir.clone()) {
         Ok(s) => s,
@@ -230,10 +382,12 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    let _ = STATE.set(state.clone());
 
     let (crash_tx, crash_rx) = tokio::sync::mpsc::unbounded_channel();
     state.manager.set_crash_sender(crash_tx);
     background::start(state.clone(), crash_rx);
+    events::start(state.clone());
 
     // Start servers that are set to start with the panel, each after its own delay.
     for cfg in state.store.read(|d| d.servers.clone()).into_iter().filter(|s| s.auto_start) {
@@ -246,39 +400,9 @@ async fn main() {
             }
         });
     }
-
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = tokio::net::TcpListener::bind(addr).await.expect("bind the panel port");
-    let shutdown_state = state.clone();
-    let shutdown = async move {
-        shutdown_signal().await;
-        tracing::info!("Stopping all servers before exit...");
-        let servers = shutdown_state.store.read(|d| d.servers.clone());
-        let stops = servers.iter().map(|cfg| shutdown_state.manager.stop(cfg, Some(Duration::from_secs(45))));
-        futures_util::future::join_all(stops).await;
-    };
-    let tls = if tls::wanted() {
-        match tls::init(&data_dir) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                tracing::warn!("HTTPS is off because the certificate couldn't be loaded: {e}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let app = router(state);
-    match tls {
-        Some(t) => {
-            tracing::info!("Rusty Panel {} is running on https://localhost:{port}", env!("CARGO_PKG_VERSION"));
-            tls::serve(listener, app, t, shutdown).await;
-        }
-        None => {
-            tracing::info!("Rusty Panel {} is running on http://localhost:{port}", env!("CARGO_PKG_VERSION"));
-            axum::serve(listener, app).with_graceful_shutdown(shutdown).await.expect("panel server");
-        }
-    }
+    let _ = APP.set(router(state));
+    tracing::info!("Rusty Panel {} is running on {scheme}://localhost:{port}", env!("CARGO_PKG_VERSION"));
+    let _ = server.await;
 }
 
 async fn shutdown_signal() {

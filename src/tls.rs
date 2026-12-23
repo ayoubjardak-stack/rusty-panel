@@ -201,12 +201,20 @@ pub async fn serve(listener: tokio::net::TcpListener, app: axum::Router, tls: Ar
             let mut first = [0u8; 1];
             let peeked = tokio::time::timeout(std::time::Duration::from_secs(15), stream.peek(&mut first)).await;
             if !matches!(peeked, Ok(Ok(1))) {
+                tracing::debug!("connection from {_peer} sent nothing: {peeked:?}");
                 return;
             }
+            tracing::debug!("connection from {_peer}, first byte {:#04x}", first[0]);
             if first[0] == 0x16 {
                 // A TLS handshake.
                 let acceptor = tokio_rustls::TlsAcceptor::from(tls.current());
-                let Ok(Ok(tls_stream)) = tokio::time::timeout(std::time::Duration::from_secs(15), acceptor.accept(stream)).await else { return };
+                let tls_stream = match tokio::time::timeout(std::time::Duration::from_secs(15), acceptor.accept(stream)).await {
+                    Ok(Ok(s)) => s,
+                    other => {
+                        tracing::debug!("TLS handshake failed: {:?}", other.map(|r| r.err()));
+                        return;
+                    }
+                };
                 let svc = TowerToHyperService::new(app);
                 let _ = Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(tls_stream), svc).await;
             } else {
@@ -224,7 +232,9 @@ pub async fn serve(listener: tokio::net::TcpListener, app: axum::Router, tls: Ar
                         .unwrap();
                     Ok::<_, std::convert::Infallible>(resp)
                 });
-                let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), svc).await;
+                if let Err(e) = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), svc).await {
+                    tracing::debug!("plain http connection ended: {e}");
+                }
             }
         });
     }

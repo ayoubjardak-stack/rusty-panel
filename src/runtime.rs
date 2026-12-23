@@ -33,6 +33,8 @@ pub struct Runtime {
     pub players: Mutex<BTreeSet<String>>,
     pub started_at: Mutex<Option<i64>>,
     edition: Mutex<Edition>,
+    /// Server id and name, for webhooks.
+    who: Mutex<(String, String)>,
     /// Set when the panel asked the server to stop, so the exit isn't taken for a crash.
     stop_requested: std::sync::atomic::AtomicBool,
     /// Set by the Cancel button while a server is installing.
@@ -52,6 +54,7 @@ impl Runtime {
             players: Mutex::new(BTreeSet::new()),
             started_at: Mutex::new(None),
             edition: Mutex::new(edition),
+            who: Mutex::new((String::new(), String::new())),
             stop_requested: std::sync::atomic::AtomicBool::new(false),
             cancel_install: std::sync::atomic::AtomicBool::new(false),
         }
@@ -62,8 +65,17 @@ impl Runtime {
     }
 
     pub fn set_status(&self, s: Status) {
-        *self.status.lock().unwrap() = s;
+        let old = std::mem::replace(&mut *self.status.lock().unwrap(), s);
+        if old == Status::Starting && s == Status::Running {
+            self.emit("start", "The server is up and players can join.");
+        }
         let _ = self.tx.send(format!("\u{1}status:{}", serde_json::to_value(s).unwrap().as_str().unwrap()));
+    }
+
+    /// Send an event about this server to the webhooks.
+    pub fn emit(&self, kind: &'static str, text: impl Into<String>) {
+        let (id, name) = self.who.lock().unwrap().clone();
+        crate::events::emit(kind, &id, &name, text);
     }
 
     /// Add a line to the console history and send it to everyone watching.
@@ -74,10 +86,14 @@ impl Runtime {
             let mut p = self.players.lock().unwrap();
             match change {
                 PlayerChange::Joined(n) => {
-                    p.insert(n);
+                    if p.insert(n.clone()) {
+                        self.emit("join", format!("{n} joined the game."));
+                    }
                 }
                 PlayerChange::Left(n) => {
-                    p.remove(&n);
+                    if p.remove(&n) {
+                        self.emit("leave", format!("{n} left the game."));
+                    }
                 }
                 PlayerChange::List(list) => {
                     *p = list.into_iter().collect();
@@ -186,6 +202,7 @@ impl Manager {
         let mut map = self.runtimes.lock().unwrap();
         let rt = map.entry(cfg.id.clone()).or_insert_with(|| Arc::new(Runtime::new(cfg.edition))).clone();
         *rt.edition.lock().unwrap() = cfg.edition;
+        *rt.who.lock().unwrap() = (cfg.id.clone(), cfg.name.clone());
         rt
     }
 
@@ -457,6 +474,9 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
         }
         let asked = r3.stop_requested.swap(false, std::sync::atomic::Ordering::SeqCst);
         r3.set_status(Status::Stopped);
+        if asked {
+            r3.emit("stop", "The server was stopped.");
+        }
         if !asked {
             if let Some(tx) = crash_tx {
                 let _ = tx.send((server_id, code));

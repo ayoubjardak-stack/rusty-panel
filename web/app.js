@@ -127,6 +127,7 @@ const routes = [
   [/^#\/users$/, pageUsers],
   [/^#\/settings$/, pageSettings],
   [/^#\/account$/, pageAccount],
+  [/^#\/audit$/, pageAudit],
 ];
 
 async function router() {
@@ -161,10 +162,11 @@ async function shell(active, html) {
         <div class="nav-title">Main</div>
         <a href="#/dashboard" class="${active === "dashboard" ? "active" : ""}">&#9638; Dashboard</a>
         ${isAdmin() ? `<a href="#/users" class="${active === "users" ? "active" : ""}">&#9786; Users</a>
-        <a href="#/settings" class="${active === "settings" ? "active" : ""}">&#9881; Panel settings</a>` : ""}
+        <a href="#/settings" class="${active === "settings" ? "active" : ""}">&#9881; Panel settings</a>
+        <a href="#/audit" class="${active === "audit" ? "active" : ""}">&#128220; Audit log</a>` : ""}
         <a href="#/account" class="${active === "account" ? "active" : ""}">&#128273; My account</a>
         <div class="nav-servers"><div class="nav-title">Servers</div>
-          ${isAdmin() ? `<a href="#" id="nav-create">&#10133; Create new server</a>` : ""}
+          ${isAdmin() ? `<a href="#" id="nav-create">&#10133; Create new server</a><a href="#" id="nav-import">&#128229; Import a server</a>` : ""}
           ${serverLinks || `<div class="muted small" style="padding:4px 22px">No servers yet</div>`}</div>
       </nav>
       <div class="sidebar-foot">Rusty Panel <span id="panel-version"></span></div>
@@ -180,6 +182,7 @@ async function shell(active, html) {
     </div>
   </div>`;
   if ($("#nav-create")) $("#nav-create").onclick = (e) => { e.preventDefault(); createServerModal(); };
+  if ($("#nav-import")) $("#nav-import").onclick = (e) => { e.preventDefault(); importModal(); };
   $("#logout").onclick = async () => { await run(() => api("POST", "/logout")); state.me = null; location.hash = "#/login"; };
 }
 
@@ -199,12 +202,26 @@ function authPage(title, sub, button, submit) {
     const f = Object.fromEntries(new FormData(e.target));
     if (f.password2 !== undefined && f.password !== f.password2) return toast("The passwords don't match", true);
     const me = await run(() => submit(f));
+    if (me && me.need_code) return codeStep(f, submit);
     if (me) { state.me = me; location.hash = "#/dashboard"; }
+  };
+}
+function codeStep(f, submit) {
+  const card = $(".auth-card");
+  card.querySelector("h2").textContent = "Two-factor sign-in";
+  card.querySelector("p.muted").textContent = "Type the 6-digit code from your authenticator app. Lost your phone? Type one of your recovery codes.";
+  $("#f").outerHTML = `<form id="f2"><label><span>Code</span><input name="code" autocomplete="one-time-code" inputmode="numeric" required autofocus></label>
+    <button class="btn-primary" style="width:100%;justify-content:center">Sign in</button></form>`;
+  $("#f2 input").focus();
+  $("#f2").onsubmit = async (e) => {
+    e.preventDefault();
+    const me = await run(() => submit({ ...f, code: e.target.code.value }));
+    if (me && !me.need_code) { state.me = me; location.hash = "#/dashboard"; }
   };
 }
 async function pageLogin() {
   try { const s = await api("GET", "/setup"); if (s.needs_setup) { location.hash = "#/setup"; return; } } catch {}
-  authPage("Sign in", "Sign in to manage your Minecraft servers.", "Sign in", (f) => api("POST", "/login", { username: f.username, password: f.password }, { quiet401: true }));
+  authPage("Sign in", "Sign in to manage your Minecraft servers.", "Sign in", (f) => api("POST", "/login", { username: f.username, password: f.password, code: f.code }, { quiet401: true }));
 }
 async function pageSetup() {
   authPage("Welcome to " + state.look.panel_name, "Create the first admin account. You can add more users later.", "Create admin",
@@ -337,6 +354,9 @@ async function createServerModal() {
 }
 
 // ---------- server page ----------
+const TAB_PERM = { schedule: "schedule", backups: "backups", files: "files", config: "config", players: "players", addons: "addons", update: "update" };
+const can = (perm) => isAdmin() || (state.me && (state.me.permissions || []).includes(perm));
+const canTab = (k) => !TAB_PERM[k] || can(TAB_PERM[k]);
 const TABS = [["terminal", "Terminal"], ["schedule", "Schedule"], ["backups", "Backups"], ["files", "Files"], ["config", "Config"], ["metrics", "Metrics"], ["players", "Players"], ["addons", "Add-on store"], ["update", "Update Center"]];
 
 async function pageServer(id, tab = "terminal") {
@@ -348,16 +368,17 @@ async function pageServer(id, tab = "terminal") {
       <div class="row" id="sv-power"></div>
     </div>
     <div class="card details" id="sv-stats"></div>
-    <div class="tabs">${TABS.map(([k, label]) => `<a href="#/server/${id}/${k}" class="${tab === k ? "active" : ""}">${label}</a>`).join("")}</div>
+    <div class="tabs">${TABS.filter(([k]) => canTab(k)).map(([k, label]) => `<a href="#/server/${id}/${k}" class="${tab === k ? "active" : ""}">${label}</a>`).join("")}</div>
     <div id="tab"></div>`);
   $("#crumb").textContent = "Servers / " + s.name;
   const refresh = async () => {
     const cur = await api("GET", "/servers/" + id);
     $("#sv-status").innerHTML = badge(cur.status);
     syncNavDot(cur);
-    $("#sv-power").innerHTML = `<button id="sv-timer" title="Restart every 24 hours, stop in 5 minutes and more">&#9201; Timers</button>` + powerButtons(cur);
+    $("#sv-power").innerHTML = (isAdmin() ? `<button id="sv-clone" title="Make a copy of this server on a new port">&#10697; Clone</button>` : "") + (can("schedule") ? `<button id="sv-timer" title="Restart every 24 hours, stop in 5 minutes and more">&#9201; Timers</button>` : "") + (can("power") ? powerButtons(cur) : "");
+    if ($("#sv-clone")) $("#sv-clone").onclick = () => cloneModal(cur);
     bindPower($("#sv-power"), refresh);
-    $("#sv-timer").onclick = () => timerMenu(cur, () => { if (location.hash.endsWith("/schedule")) pageServer(id, "schedule"); else toast("See all timers in the Schedule tab"); });
+    if ($("#sv-timer")) $("#sv-timer").onclick = () => timerMenu(cur, () => { if (location.hash.endsWith("/schedule")) pageServer(id, "schedule"); else toast("See all timers in the Schedule tab"); });
     const on = cur.status === "running" || cur.status === "starting";
     const statusWord = { running: "Online", starting: "Starting", stopping: "Stopping", installing: "Installing", stopped: "Offline" }[cur.status] || cur.status;
     $("#sv-stats").innerHTML = `<div class="details-grid">
@@ -375,7 +396,7 @@ async function pageServer(id, tab = "terminal") {
   await refresh();
   every(3000, () => refresh().catch(() => {}));
   const tabs = { terminal: tabTerminal, players: tabPlayers, files: tabFiles, backups: tabBackups, addons: tabAddons, config: tabConfig, update: tabUpdate, schedule: tabSchedule, metrics: tabMetrics };
-  await (tabs[tab] || tabTerminal)(s);
+  await (canTab(tab) ? tabs[tab] || tabTerminal : tabTerminal)(s);
 }
 
 function lineClass(l) {
@@ -538,7 +559,19 @@ async function tabBackups(s) {
         <td class="actions"><a class="btn btn-sm" href="/api/servers/${s.id}/backups/${enc(b.name)}">Download</a>
         <button class="btn-sm btn-yellow" data-restore="${esc(b.name)}">Restore</button>
         <button class="btn-sm btn-red" data-del="${esc(b.name)}">Delete</button></td></tr>`).join("")}
-    </tbody></table>` : `<div class="empty">No backups yet.</div>`}</div>`;
+    </tbody></table>` : `<div class="empty">No backups yet.</div>`}</div>
+    <div class="card"><h2>Backup settings</h2><form id="bset">
+      <label><span>Leave out of backups (one per line: a folder like <span class="mono">logs</span>, a file, or <span class="mono">*.log</span>)</span>
+        <textarea name="exclude" rows="4" class="mono" placeholder="logs&#10;cache&#10;plugins/dynmap/web">${esc((s.backup_exclude || []).join("\n"))}</textarea></label>
+      <label class="check"><input type="checkbox" name="compress" ${s.backup_compress !== false ? "checked" : ""}> <span style="margin:0;color:var(--text)">Compress backups (smaller, but slower to make)</span></label>
+      <label class="check"><input type="checkbox" name="before" ${s.backup_before_update !== false ? "checked" : ""}> <span style="margin:0;color:var(--text)">Back up before every update in Update Center</span></label>
+      <button class="btn-primary">Save backup settings</button></form></div>`;
+  $("#bset").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const r = await run(() => api("PUT", "/servers/" + s.id, { backup_exclude: f.exclude.value.split("\n").map((x) => x.trim()).filter(Boolean), backup_compress: f.compress.checked, backup_before_update: f.before.checked }), "Backup settings saved");
+    if (r) Object.assign(s, r);
+  };
   $("#b-new").onclick = async (e) => {
     e.target.disabled = true; e.target.textContent = "Backing up...";
     await run(() => api("POST", `/servers/${s.id}/backups`), "Backup made"); tabBackups(s);
@@ -897,9 +930,10 @@ async function pageUsers() {
   if (!isAdmin()) { location.hash = "#/"; return; }
   const users = await api("GET", "/users");
   await shell("users", `<div class="card"><div class="card-head"><h2>Users</h2><button class="btn-primary" id="u-new">+ Add user</button></div>
-    <table><thead><tr><th>Username</th><th>Role</th><th>Servers</th><th>Added</th><th></th></tr></thead><tbody>
+    <table><thead><tr><th>Username</th><th>Role</th><th>Servers</th><th>Two-factor</th><th>Added</th><th></th></tr></thead><tbody>
     ${users.map((u) => `<tr><td><b>${esc(u.username)}</b>${u.id === state.me.id ? ` <span class="muted small">(you)</span>` : ""}</td><td><span class="badge">${esc(u.role)}</span></td>
       <td class="muted">${u.role === "admin" ? "All servers" : u.servers.map((id) => esc((state.servers.find((s) => s.id === id) || {}).name || "?")).join(", ") || "None"}</td>
+      <td class="muted">${u.two_factor ? "On" : "Off"}</td>
       <td class="muted">${fmtDate(u.created)}</td>
       <td class="actions"><button class="btn-sm" data-edit="${u.id}">Edit</button>${u.id !== state.me.id ? ` <button class="btn-sm btn-red" data-del="${u.id}" data-name="${esc(u.username)}">Delete</button>` : ""}</td></tr>`).join("")}
     </tbody></table></div>`);
@@ -912,13 +946,18 @@ async function pageUsers() {
   }));
 }
 
-function userModal(u) {
+let PERMS = [];
+async function userModal(u) {
+  if (!PERMS.length) PERMS = (await api("GET", "/permissions")).permissions;
   const m = modal(`<h2>${u ? "Edit " + esc(u.username) : "Add a user"}</h2><form id="uf">
     ${u ? "" : `<label><span>Username</span><input name="username" required></label>`}
     <label><span>${u ? "New password (leave empty to keep it)" : "Password"}</span><input name="password" type="password" autocomplete="new-password" ${u ? "" : "required"} minlength="8"></label>
     <label><span>Role</span><select name="role"><option value="user">User: only the servers picked below</option><option value="admin">Admin: everything</option></select></label>
     <div id="srv-pick"><span class="muted small">Servers this user can manage</span>
-      ${state.servers.map((s) => `<label class="check"><input type="checkbox" name="srv" value="${s.id}" ${u && u.servers.includes(s.id) ? "checked" : ""}> <span style="margin:0;color:var(--text)">${esc(s.name)}</span></label>`).join("") || `<div class="muted small">No servers yet</div>`}</div>
+      ${state.servers.map((s) => `<label class="check"><input type="checkbox" name="srv" value="${s.id}" ${u && u.servers.includes(s.id) ? "checked" : ""}> <span style="margin:0;color:var(--text)">${esc(s.name)}</span></label>`).join("") || `<div class="muted small">No servers yet</div>`}
+      <div class="muted small" style="margin-top:12px">What they can do on those servers</div>
+      <div class="perm-grid">${PERMS.map((p) => `<label class="check"><input type="checkbox" name="perm" value="${p.id}" ${!u || (u.permissions || []).includes(p.id) ? "checked" : ""}> <span style="margin:0;color:var(--text)">${esc(p.name)}</span></label>`).join("")}</div></div>
+    ${u && u.two_factor ? `<label class="check"><input type="checkbox" name="reset2fa"> <span style="margin:0;color:var(--text)">Turn off their two-factor sign-in (if they lost their phone)</span></label>` : ""}
     <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary">${u ? "Save" : "Add user"}</button></div></form>`);
   const f = $("#uf", m);
   f.role.value = u ? u.role : "user";
@@ -927,7 +966,8 @@ function userModal(u) {
   f.onsubmit = async (e) => {
     e.preventDefault();
     const servers = $$("input[name=srv]:checked", f).map((c) => c.value);
-    const body = { role: f.role.value, servers };
+    const body = { role: f.role.value, servers, permissions: $$("input[name=perm]:checked", f).map((c) => c.value) };
+    if (f.reset2fa && f.reset2fa.checked) body.reset_2fa = true;
     if (f.password.value) body.password = f.password.value;
     const ok = u ? await run(() => api("PUT", "/users/" + u.id, body), "Saved")
       : await run(() => api("POST", "/users", { ...body, username: f.username.value, password: f.password.value }), "User added");
@@ -965,6 +1005,9 @@ async function pageSettings() {
         <label style="margin:0"><span>Private key (privkey.pem)</span><input type="file" name="key" accept=".pem,.key"></label>
         <button class="btn-primary" style="align-self:flex-end">Use my certificate</button>${https.kind !== "self-signed" ? `<button type="button" class="btn-sm" id="tls-reset" style="align-self:flex-end">Go back to self-signed</button>` : ""}</form>`}`
       : `<div class="note warn small">HTTPS is off${https.wanted ? " because the certificate couldn't be loaded. The Docker logs say why." : " (RUSTY_HTTPS=off)."}</div>`}</div>
+    <div class="card"><div class="card-head"><h2>Webhooks</h2><button class="btn-sm btn-primary" id="wh-new">+ Add webhook</button></div>
+      <p class="muted small">Get a message in Discord (or any app that takes webhooks) when a server starts, stops, crashes, makes a backup or a player joins.</p>
+      <div id="wh-list"></div></div>
     <div class="card"><h2>CurseForge</h2>
       <div class="note ${st.curseforge_key_set ? "" : "warn"} small">${st.curseforge_key_set
         ? (st.curseforge_key_from_env ? "Using your key from the CURSEFORGE_API_KEY setting in Docker." : "Using your own key. It's never shown again here.")
@@ -980,6 +1023,8 @@ async function pageSettings() {
       <p class="muted small">Each entry is a public GitHub repo. Installing it from the store downloads the .mcaddon or .mcpack from the repo's newest release.</p>
       <table><thead><tr><th>Name</th><th>Description</th><th>GitHub repo (owner/repo)</th><th></th></tr></thead><tbody id="cat">${st.bedrock_catalog.map(catRow).join("")}</tbody></table></div>`);
   $("#crumb").textContent = "Panel settings";
+  drawWebhooks();
+  $("#wh-new").onclick = () => webhookModal(null);
   if ($("#tls")) $("#tls").onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -1034,11 +1079,23 @@ const catRow = (c) => `<tr><td><input class="n" value="${esc(c.name)}"></td><td>
 
 // ---------- account ----------
 async function pageAccount() {
-  await shell("account", `<div class="card" style="max-width:480px"><h2>Change your password</h2><form id="pw">
+  const me = await api("GET", "/me");
+  state.me = me;
+  await shell("account", `<div class="grid-2">
+    <div class="card"><h2>Change your password</h2><form id="pw">
     <label><span>Current password</span><input name="current" type="password" autocomplete="current-password" required></label>
     <label><span>New password</span><input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
     <label><span>New password again</span><input name="new2" type="password" autocomplete="new-password" minlength="8" required></label>
-    <button class="btn-primary">Change password</button></form></div>`);
+    <button class="btn-primary">Change password</button></form></div>
+    <div class="card"><h2>Two-factor sign-in</h2>
+      ${me.two_factor
+        ? `<div class="note small">On. Signing in asks for a code from your authenticator app.</div>
+           <form id="tf-off" class="row"><input name="password" type="password" placeholder="Your password" autocomplete="current-password" class="grow" style="width:auto" required><button class="btn-red">Turn off</button></form>`
+        : `<p class="muted small">Ask for a code from an app like Google Authenticator, Microsoft Authenticator or 2FAS when you sign in, so a stolen password isn't enough.</p>
+           <button class="btn-primary" id="tf-on">Turn on two-factor sign-in</button>`}</div></div>
+    <div class="card"><div class="card-head"><h2>API keys</h2><button class="btn-sm btn-primary" id="k-new">+ New key</button></div>
+      <p class="muted small">A key lets a script or bot use the panel's API as you, by sending <span class="mono">Authorization: Bearer &lt;key&gt;</span>. It can do what you can, except change passwords, two-factor sign-in or keys.</p>
+      <div id="k-list"></div></div>`);
   $("#crumb").textContent = "My account";
   $("#pw").onsubmit = async (e) => {
     e.preventDefault();
@@ -1046,4 +1103,152 @@ async function pageAccount() {
     if (f.new.value !== f.new2.value) return toast("The new passwords don't match", true);
     if (await run(() => api("POST", "/me/password", { current: f.current.value, new: f.new.value }), "Password changed")) f.reset();
   };
+  if ($("#tf-on")) $("#tf-on").onclick = twoFactorModal;
+  if ($("#tf-off")) $("#tf-off").onsubmit = async (e) => {
+    e.preventDefault();
+    if (await run(() => api("POST", "/me/2fa/off", { password: e.target.password.value }), "Two-factor sign-in is off")) pageAccount();
+  };
+  const drawKeys = async () => {
+    const { keys } = await api("GET", "/me/keys");
+    $("#k-list").innerHTML = keys.length ? `<table><thead><tr><th>Name</th><th>Starts with</th><th>Made</th><th>Last used</th><th></th></tr></thead><tbody>
+      ${keys.map((k) => `<tr><td>${esc(k.name)}</td><td class="mono">${esc(k.prefix)}…</td><td class="muted">${fmtDate(k.created)}</td><td class="muted">${k.last_used ? fmtDate(k.last_used) : "Never"}</td>
+      <td class="actions"><button class="btn-sm btn-red" data-kdel="${k.id}">Delete</button></td></tr>`).join("")}</tbody></table>` : `<div class="empty">No API keys.</div>`;
+    $$("[data-kdel]").forEach((b) => (b.onclick = async () => {
+      if (!(await confirmBox("Delete this key?", "Anything that uses it stops working.", "Delete"))) return;
+      if (await run(() => api("DELETE", "/me/keys/" + b.dataset.kdel), "Key deleted")) drawKeys();
+    }));
+  };
+  drawKeys();
+  $("#k-new").onclick = async () => {
+    const name = await promptBox("New API key", "What is it for?", "My bot");
+    if (name === null) return;
+    const r = await run(() => api("POST", "/me/keys", { name }));
+    if (!r) return;
+    modal(`<h2>Your new API key</h2><p class="muted small">Copy it now. It isn't shown again.</p>
+      <div class="row"><input class="mono grow" readonly value="${esc(r.key)}" id="k-val" style="width:auto"><button class="btn-sm" id="k-copy">Copy</button></div>
+      <div class="modal-foot"><button class="btn-primary" data-close>Done</button></div>`);
+    $("#k-copy").onclick = () => { $("#k-val").select(); navigator.clipboard?.writeText(r.key); toast("Copied"); };
+    drawKeys();
+  };
+}
+
+// ---------- two-factor setup ----------
+async function twoFactorModal() {
+  const r = await run(() => api("POST", "/me/2fa/start"));
+  if (!r) return;
+  const m = modal(`<h2>Turn on two-factor sign-in</h2>
+    <p class="muted small">1. Scan this with your authenticator app, or type the key by hand.</p>
+    <div class="qr">${r.qr}</div>
+    <p class="mono small" style="word-break:break-all;text-align:center">${esc(r.secret)}</p>
+    <p class="muted small">2. Type the 6-digit code the app shows.</p>
+    <form id="tf"><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required>
+    <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary">Turn on</button></div></form>`);
+  $("#tf", m).onsubmit = async (e) => {
+    e.preventDefault();
+    const ok = await run(() => api("POST", "/me/2fa/confirm", { code: e.target.code.value }));
+    if (!ok) return;
+    modal(`<h2>Two-factor sign-in is on</h2>
+      <p class="muted small">Keep these recovery codes somewhere safe. Each one signs you in once if you lose your phone. They aren't shown again.</p>
+      <pre class="mono recovery">${ok.recovery_codes.map(esc).join("\n")}</pre>
+      <div class="modal-foot"><button class="btn-sm" id="rc-copy">Copy</button><button class="btn-primary" data-close>I saved them</button></div>`);
+    $("#rc-copy").onclick = () => { navigator.clipboard?.writeText(ok.recovery_codes.join("\n")); toast("Copied"); };
+    pageAccount();
+  };
+}
+
+// ---------- webhooks ----------
+let WH_EVENTS = [];
+async function drawWebhooks() {
+  const r = await api("GET", "/webhooks");
+  WH_EVENTS = r.events;
+  const name = (id) => (WH_EVENTS.find((e) => e.id === id) || {}).name || id;
+  $("#wh-list").innerHTML = r.webhooks.length ? `<table><thead><tr><th>Name</th><th>Sends to</th><th>Events</th><th>On</th><th></th></tr></thead><tbody>
+    ${r.webhooks.map((h) => `<tr><td><b>${esc(h.name)}</b> <span class="muted small">${h.kind === "discord" ? "Discord" : "JSON"}</span></td><td class="mono small">${esc(h.url)}</td>
+      <td class="small">${h.events.map((e) => esc(name(e))).join(", ")}${h.servers.length ? `<div class="muted">${h.servers.length} server${h.servers.length > 1 ? "s" : ""}</div>` : `<div class="muted">All servers</div>`}</td>
+      <td><label class="switch"><input type="checkbox" data-won="${h.id}" ${h.enabled ? "checked" : ""}><span></span></label></td>
+      <td class="actions"><button class="btn-sm" data-wtest="${h.id}">Test</button><button class="btn-sm" data-wedit="${h.id}">Edit</button><button class="btn-sm btn-red" data-wdel="${h.id}">Delete</button></td></tr>`).join("")}</tbody></table>`
+    : `<div class="empty">No webhooks yet.</div>`;
+  $$("[data-wtest]").forEach((b) => (b.onclick = () => run(() => api("POST", `/webhooks/${b.dataset.wtest}/test`), "Test message sent")));
+  $$("[data-wedit]").forEach((b) => (b.onclick = () => webhookModal(r.webhooks.find((h) => h.id === b.dataset.wedit))));
+  $$("[data-won]").forEach((c) => (c.onchange = () => run(() => api("PUT", "/webhooks/" + c.dataset.won, { enabled: c.checked }), c.checked ? "Webhook on" : "Webhook off")));
+  $$("[data-wdel]").forEach((b) => (b.onclick = async () => {
+    if (!(await confirmBox("Delete this webhook?", "It stops getting messages.", "Delete"))) return;
+    if (await run(() => api("DELETE", "/webhooks/" + b.dataset.wdel), "Webhook deleted")) drawWebhooks();
+  }));
+}
+function webhookModal(h) {
+  const m = modal(`<h2>${h ? "Edit webhook" : "Add a webhook"}</h2><form id="whf">
+    <label><span>Name</span><input name="name" value="${esc(h ? h.name : "")}" placeholder="Discord #server-log"></label>
+    <label><span>Webhook address${h ? " (leave empty to keep it)" : ""}</span><input name="url" placeholder="https://discord.com/api/webhooks/..." ${h ? "" : "required"} autocomplete="off"></label>
+    <p class="muted small">In Discord: Server settings, Integrations, Webhooks, New webhook, Copy webhook URL.</p>
+    <label><span>Format</span><select name="kind"><option value="">Pick by the address</option><option value="discord">Discord</option><option value="json">JSON (Slack, Mattermost, Home Assistant and others)</option></select></label>
+    <span class="muted small">Send a message when</span>
+    <div class="perm-grid">${WH_EVENTS.map((e) => `<label class="check"><input type="checkbox" name="ev" value="${e.id}" ${!h ? (["start", "stop", "crash"].includes(e.id) ? "checked" : "") : h.events.includes(e.id) ? "checked" : ""}> <span style="margin:0;color:var(--text)">${esc(e.name)}</span></label>`).join("")}</div>
+    <span class="muted small">For these servers (none picked means all)</span>
+    <div class="perm-grid">${state.servers.map((s) => `<label class="check"><input type="checkbox" name="sv" value="${s.id}" ${h && h.servers.includes(s.id) ? "checked" : ""}> <span style="margin:0;color:var(--text)">${esc(s.name)}</span></label>`).join("") || `<div class="muted small">No servers yet</div>`}</div>
+    <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary">${h ? "Save" : "Add webhook"}</button></div></form>`, { wide: true });
+  const f = $("#whf", m);
+  f.kind.value = h ? h.kind : "";
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const body = { name: f.name.value, kind: f.kind.value, events: $$("input[name=ev]:checked", f).map((c) => c.value), servers: $$("input[name=sv]:checked", f).map((c) => c.value) };
+    if (f.url.value.trim()) body.url = f.url.value.trim();
+    const ok = h ? await run(() => api("PUT", "/webhooks/" + h.id, body), "Saved") : await run(() => api("POST", "/webhooks", body), "Webhook added");
+    if (ok) { closeModal(); drawWebhooks(); }
+  };
+}
+
+// ---------- audit log ----------
+async function pageAudit() {
+  if (!isAdmin()) { location.hash = "#/"; return; }
+  const { entries } = await api("GET", "/audit");
+  await shell("audit", `<div class="card"><div class="card-head"><h2>Audit log</h2><input id="au-q" placeholder="Filter" style="width:220px"></div>
+    <p class="muted small">Who did what in the panel, newest first (the last 500 changes).</p>
+    <table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Server</th><th>Details</th></tr></thead><tbody id="au-rows"></tbody></table></div>`);
+  $("#crumb").textContent = "Audit log";
+  const draw = () => {
+    const q = $("#au-q").value.toLowerCase();
+    const rows = entries.filter((e) => !q || [e.user, e.action, e.server, e.detail].join(" ").toLowerCase().includes(q));
+    $("#au-rows").innerHTML = rows.map((e) => `<tr><td class="muted small">${fmtDate(e.time)}</td><td>${esc(e.user)}</td><td class="${e.action.startsWith("Failed") ? "st-stopped" : ""}">${esc(e.action)}</td><td>${esc(e.server)}</td><td class="mono small">${esc(e.detail)}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">Nothing yet.</td></tr>`;
+  };
+  $("#au-q").oninput = draw;
+  draw();
+}
+
+// ---------- import and clone ----------
+async function importModal() {
+  const src = await api("GET", "/import").catch(() => ({ available: false, folders: [] }));
+  const m = modal(`<h2>Import a server</h2>
+    <p class="muted small">Bring in a server you already have, like one from Crafty, with its worlds, plugins and settings.</p>
+    <form id="imf">
+      <label><span>Name</span><input name="name" required maxlength="60" placeholder="My survival world"></label>
+      <div class="form-grid">
+        <label><span>Edition</span><select name="edition"><option value="">Find out from the files</option><option value="java">Java</option><option value="bedrock">Bedrock</option></select></label>
+        <label><span>Port</span><input name="port" type="number" min="1024" max="65535" placeholder="Pick for me"></label>
+      </div>
+      <label><span>From</span><select name="from"><option value="zip">A zip of the server folder</option>${src.folders.length ? `<option value="folder">A folder next to docker-compose.yml</option>` : ""}</select></label>
+      <div id="im-zip"><input type="file" name="file" accept=".zip"><p class="muted small">Zip the server's folder (the one with server.properties in it) and pick the zip.</p></div>
+      <div id="im-folder" style="display:none"><select name="folder">${src.folders.map((f) => `<option value="${esc(f.path)}">${esc(f.path)} (${esc(f.edition)})</option>`).join("")}</select>
+        <p class="muted small">These are server folders found in the <span class="mono">data</span> folder next to docker-compose.yml. The files are copied; the folder stays as it is.</p></div>
+      ${src.folders.length ? "" : `<p class="muted small">You can also copy a server folder into the <span class="mono">data</span> folder next to docker-compose.yml and import it from there.</p>`}
+      <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary" id="im-go">Import</button></div></form>`);
+  const f = $("#imf", m);
+  f.from.onchange = () => { $("#im-zip", m).style.display = f.from.value === "zip" ? "" : "none"; $("#im-folder", m).style.display = f.from.value === "folder" ? "" : "none"; };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData();
+    fd.append("name", f.name.value); fd.append("edition", f.edition.value);
+    if (f.port.value) fd.append("port", f.port.value);
+    if (f.from.value === "zip") { if (!f.file.files[0]) return toast("Pick the zip first", true); fd.append("file", f.file.files[0]); }
+    else fd.append("folder", f.folder.value);
+    $("#im-go", m).disabled = true; $("#im-go", m).textContent = "Importing...";
+    const r = await run(() => api("POST", "/import", fd), "Server imported");
+    if (r) { closeModal(); location.hash = `#/server/${r.id}/terminal`; } else { $("#im-go", m).disabled = false; $("#im-go", m).textContent = "Import"; }
+  };
+}
+async function cloneModal(s) {
+  const name = await promptBox("Clone " + s.name, "Name of the copy", s.name + " (copy)");
+  if (name === null) return;
+  const r = await run(() => api("POST", `/servers/${s.id}/clone`, { name }), "Server cloned");
+  if (r) location.hash = `#/server/${r.id}/terminal`;
 }

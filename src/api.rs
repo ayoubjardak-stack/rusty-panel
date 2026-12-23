@@ -30,6 +30,7 @@ fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
         "ignored_exit_codes": cfg.ignored_exit_codes, "log_days": cfg.log_days, "crash_detection": cfg.crash_detection,
         "count_players": cfg.count_players, "show_on_status": cfg.show_on_status,
         "addons": crate::flavors::addons(&cfg.flavor),
+        "backup_exclude": cfg.backup_exclude, "backup_compress": cfg.backup_compress, "backup_before_update": cfg.backup_before_update,
         "java_version": cfg.java_version, "java_auto": crate::java::auto(cfg), "java_system": crate::java::system_major(),
         "flavor_label": crate::flavors::get(&cfg.flavor).map(|f| f.label).unwrap_or(if cfg.edition == Edition::Bedrock { "Bedrock" } else { "Custom" }),
     })
@@ -70,6 +71,15 @@ fn check_port(st: &AppState, port: u16, except: Option<&str>) -> ApiResult<()> {
     }
 }
 
+/// The first free port for a new server, inside the ports Docker opens.
+fn free_port(st: &AppState, edition: Edition) -> u16 {
+    let (first, last) = port_choice_range(edition);
+    let used: Vec<u16> = st.store.read(|d| d.servers.iter().flat_map(|s| if s.edition == Edition::Bedrock { vec![s.port, s.port.saturating_add(1)] } else { vec![s.port] }).collect());
+    let step = if edition == Edition::Java { 1 } else { 2 };
+    let need: u16 = if edition == Edition::Java { 0 } else { 1 };
+    (first..=last.saturating_sub(need)).step_by(step).find(|p| !used.contains(p) && !used.contains(&(p + need))).unwrap_or(first)
+}
+
 pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): Json<NewServer>) -> ApiResult<Json<Value>> {
     user.require_admin()?;
     let name = n.name.trim().to_string();
@@ -87,18 +97,7 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
     if !n.accept_eula {
         return Err(AppError::bad("You need to accept the Minecraft EULA to run a server"));
     }
-    let (first, last) = port_choice_range(n.edition);
-    let port = match n.port {
-        Some(p) => p,
-        None => {
-            let used: Vec<u16> = st.store.read(|d| {
-                d.servers.iter().flat_map(|s| if s.edition == Edition::Bedrock { vec![s.port, s.port.saturating_add(1)] } else { vec![s.port] }).collect()
-            });
-            let step = if n.edition == Edition::Java { 1 } else { 2 };
-            let need = if n.edition == Edition::Java { 0 } else { 1 };
-            (first..=last.saturating_sub(need)).step_by(step).find(|p| !used.contains(p) && !used.contains(&(p + need as u16))).unwrap_or(first)
-        }
-    };
+    let port = n.port.unwrap_or_else(|| free_port(&st, n.edition));
     check_port(&st, port, None)?;
     let cfg = ServerConfig::new(
         name,
@@ -131,6 +130,15 @@ pub fn start_install(st: &AppState, cfg: ServerConfig, version: String) {
     let st = st.clone();
     tokio::spawn(async move {
         let dir = st.server_dir(&cfg.id);
+        let installed_before = dir.join("server.jar").exists() || dir.join("bedrock_server").exists() || dir.join("libraries").exists() || dir.join("pumpkin").exists();
+        if cfg.backup_before_update && installed_before {
+            rt.push("[Rusty Panel] Making a backup before the update...");
+            if let Err(e) = crate::backups::make_backup(&st, &cfg).await {
+                rt.push(format!("[Rusty Panel] The backup failed ({e}), so the update was stopped. Turn off \"Back up before updates\" in Config to update anyway."));
+                rt.set_status(Status::Stopped);
+                return;
+            }
+        }
         let result = match cfg.edition {
             Edition::Java => install::install_java(&st.http, &cfg.flavor, &version, &dir, cfg.port, &rt).await,
             Edition::Bedrock => install::install_bedrock(&st.http, &dir, cfg.port, &rt).await,
@@ -143,6 +151,7 @@ pub fn start_install(st: &AppState, cfg: ServerConfig, version: String) {
                     }
                 });
                 rt.push(format!("[Rusty Panel] Installed version {exact}. Press Start when you're ready."));
+                rt.emit("install", format!("Installed version {exact}."));
             }
             Err(e) if e.to_string() == crate::install::CANCELLED => {
                 rt.push("[Rusty Panel] Install cancelled. You can start it again in Update Center.");
@@ -174,6 +183,9 @@ pub struct ServerUpdate {
     count_players: Option<bool>,
     show_on_status: Option<bool>,
     java_version: Option<String>,
+    backup_exclude: Option<Vec<String>>,
+    backup_compress: Option<bool>,
+    backup_before_update: Option<bool>,
 }
 
 pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(u): Json<ServerUpdate>) -> ApiResult<Json<Value>> {
@@ -251,6 +263,15 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
         if let Some(v) = u.java_version {
             s.java_version = v;
         }
+        if let Some(v) = u.backup_exclude {
+            s.backup_exclude = v.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty() && p.len() < 300).take(100).collect();
+        }
+        if let Some(v) = u.backup_compress {
+            s.backup_compress = v;
+        }
+        if let Some(v) = u.backup_before_update {
+            s.backup_before_update = v;
+        }
         Ok(s.clone())
     })??;
     Ok(Json(server_json(&st, &cfg)))
@@ -304,6 +325,8 @@ pub async fn power(State(st): State<AppState>, user: AuthUser, Path(id): Path<St
         "kill" => st.manager.get(&cfg).kill(),
         _ => return Err(AppError::bad("Unknown action")),
     }
+    let what = match a.action.as_str() { "start" => "Started the server", "stop" => "Stopped the server", "restart" => "Restarted the server", _ => "Killed the server" };
+    crate::events::audit(&st, &user.0.username, what, &id, "");
     Ok(Json(server_json(&st, &cfg)))
 }
 
@@ -318,6 +341,7 @@ pub async fn command(State(st): State<AppState>, user: AuthUser, Path(id): Path<
     let rt = st.manager.get(&cfg);
     rt.push(format!("> {}", c.command.trim()));
     rt.send_command(&c.command).await.map_err(AppError::bad)?;
+    crate::events::audit(&st, &user.0.username, "Sent a command", &id, c.command.trim());
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -386,6 +410,7 @@ pub async fn install_upload(State(st): State<AppState>, user: AuthUser, Path(id)
         })?;
     }
     rt.push("[Rusty Panel] Server files installed. Press Start when you're ready.");
+    rt.emit("install", "Server files were uploaded and installed.");
     Ok(Json(server_json(&st, &st.server(&id)?)))
 }
 
@@ -394,10 +419,12 @@ pub async fn console_ws(State(st): State<AppState>, user: AuthUser, Path(id): Pa
     user.require_server(&id)?;
     let cfg = st.server(&id)?;
     let rt = st.manager.get(&cfg);
-    Ok(ws.on_upgrade(move |socket| console_loop(socket, rt)))
+    let who = user.0.username.clone();
+    let can_send = user.has_permission("commands");
+    Ok(ws.on_upgrade(move |socket| console_loop(socket, rt, st, who, id, can_send)))
 }
 
-async fn console_loop(mut socket: WebSocket, rt: std::sync::Arc<crate::runtime::Runtime>) {
+async fn console_loop(mut socket: WebSocket, rt: std::sync::Arc<crate::runtime::Runtime>, st: AppState, who: String, sid: String, can_send: bool) {
     let mut rx = rt.tx.subscribe();
     let hello = json!({ "t": "history", "d": rt.history(), "status": rt.status() });
     if socket.send(Message::Text(hello.to_string().into())).await.is_err() {
@@ -420,7 +447,11 @@ async fn console_loop(mut socket: WebSocket, rt: std::sync::Arc<crate::runtime::
                 match incoming {
                     Some(Ok(Message::Text(t))) => {
                         let cmd = t.to_string();
-                        if !cmd.trim().is_empty() {
+                        if !cmd.trim().is_empty() && !can_send {
+                            let msg = json!({ "t": "line", "d": "[Rusty Panel] You aren't allowed to send console commands. Ask an admin." });
+                            if socket.send(Message::Text(msg.to_string().into())).await.is_err() { break; }
+                        } else if !cmd.trim().is_empty() {
+                            crate::events::audit(&st, &who, "Sent a command", &sid, cmd.trim());
                             rt.push(format!("> {}", cmd.trim()));
                             if let Err(e) = rt.send_command(&cmd).await {
                                 rt.push(format!("[Rusty Panel] {e}"));
@@ -891,4 +922,360 @@ pub async fn reset_https(user: AuthUser) -> ApiResult<Json<Value>> {
     let mut v = tls.info();
     v["enabled"] = json!(true);
     Ok(Json(v))
+}
+
+// ---- Webhooks ----
+
+#[derive(Deserialize)]
+pub struct WebhookBody {
+    #[serde(default)]
+    name: String,
+    url: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    events: Vec<String>,
+    #[serde(default)]
+    servers: Vec<String>,
+    #[serde(default = "yes_default")]
+    enabled: bool,
+}
+
+fn yes_default() -> bool {
+    true
+}
+
+fn check_webhook(b: &WebhookBody) -> ApiResult<crate::store::Webhook> {
+    let url = b.url.trim();
+    let parsed = reqwest::Url::parse(url).map_err(|_| AppError::bad("Paste the full webhook address, starting with https://"))?;
+    if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
+        return Err(AppError::bad("The webhook address must start with https:// or http://"));
+    }
+    let events: Vec<String> = b.events.iter().filter(|e| crate::events::KINDS.iter().any(|(k, _)| k == e)).cloned().collect();
+    if events.is_empty() {
+        return Err(AppError::bad("Pick at least one event"));
+    }
+    let kind = if b.kind == "discord" || (b.kind.is_empty() && parsed.host_str().map(|h| h.ends_with("discord.com") || h.ends_with("discordapp.com")).unwrap_or(false)) { "discord" } else { "json" };
+    let name = if b.name.trim().is_empty() { parsed.host_str().unwrap_or("Webhook").to_string() } else { b.name.trim().chars().take(60).collect() };
+    Ok(crate::store::Webhook { id: uuid::Uuid::new_v4().to_string(), name, url: url.to_string(), kind: kind.into(), events, servers: b.servers.clone(), enabled: b.enabled })
+}
+
+/// Webhook addresses hold a secret, so only the start of one is shown again.
+fn webhook_json(h: &crate::store::Webhook) -> Value {
+    let shown = match reqwest::Url::parse(&h.url) {
+        Ok(u) => format!("{}://{}{}", u.scheme(), u.host_str().unwrap_or(""), if u.path().len() > 1 { "/…" } else { "" }),
+        Err(_) => "…".into(),
+    };
+    json!({ "id": h.id, "name": h.name, "url": shown, "kind": h.kind, "events": h.events, "servers": h.servers, "enabled": h.enabled })
+}
+
+pub async fn list_webhooks(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let hooks = st.store.read(|d| d.settings.webhooks.clone());
+    Ok(Json(json!({
+        "webhooks": hooks.iter().map(webhook_json).collect::<Vec<_>>(),
+        "events": crate::events::KINDS.iter().map(|(k, n)| json!({ "id": k, "name": n })).collect::<Vec<_>>(),
+    })))
+}
+
+pub async fn add_webhook(State(st): State<AppState>, user: AuthUser, Json(b): Json<WebhookBody>) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let h = check_webhook(&b)?;
+    st.store.write(|d| -> ApiResult<()> {
+        if d.settings.webhooks.len() >= 50 {
+            return Err(AppError::bad("That's the most webhooks the panel keeps"));
+        }
+        d.settings.webhooks.push(h.clone());
+        Ok(())
+    })??;
+    Ok(Json(webhook_json(&h)))
+}
+
+#[derive(Deserialize)]
+pub struct WebhookPatch {
+    name: Option<String>,
+    url: Option<String>,
+    kind: Option<String>,
+    events: Option<Vec<String>>,
+    servers: Option<Vec<String>>,
+    enabled: Option<bool>,
+}
+
+pub async fn update_webhook(State(st): State<AppState>, user: AuthUser, Path(wid): Path<String>, Json(p): Json<WebhookPatch>) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let old = st.store.read(|d| d.settings.webhooks.iter().find(|h| h.id == wid).cloned()).ok_or_else(|| AppError::not_found("No such webhook"))?;
+    let body = WebhookBody {
+        name: p.name.unwrap_or(old.name.clone()),
+        url: p.url.filter(|u| !u.trim().is_empty()).unwrap_or(old.url.clone()),
+        kind: p.kind.unwrap_or(old.kind.clone()),
+        events: p.events.unwrap_or(old.events.clone()),
+        servers: p.servers.unwrap_or(old.servers.clone()),
+        enabled: p.enabled.unwrap_or(old.enabled),
+    };
+    let mut h = check_webhook(&body)?;
+    h.id = wid.clone();
+    st.store.write(|d| {
+        if let Some(x) = d.settings.webhooks.iter_mut().find(|x| x.id == wid) {
+            *x = h.clone();
+        }
+    })?;
+    Ok(Json(webhook_json(&h)))
+}
+
+pub async fn delete_webhook(State(st): State<AppState>, user: AuthUser, Path(wid): Path<String>) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    st.store.write(|d| d.settings.webhooks.retain(|h| h.id != wid))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Send a test message, and say what the other side answered.
+pub async fn test_webhook(State(st): State<AppState>, user: AuthUser, Path(wid): Path<String>) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let h = st.store.read(|d| d.settings.webhooks.iter().find(|h| h.id == wid).cloned()).ok_or_else(|| AppError::not_found("No such webhook"))?;
+    let ev = crate::events::Event { kind: "start", server_id: String::new(), server_name: "Test".into(), text: "This is a test from Rusty Panel. Webhooks work!".into() };
+    let panel = st.store.read(|d| d.settings.panel_name.clone());
+    crate::events::send(&st.http, &h, &ev, &panel).await.map_err(|e| AppError::bad(format!("The webhook didn't take it: {e}")))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---- Audit log ----
+
+pub async fn audit_log(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    Ok(Json(json!({ "entries": crate::events::read_audit(&st, 500) })))
+}
+
+// ---- Import and clone ----
+
+/// Folders the panel can import from: the old data folder Docker shows at RUSTY_IMPORT.
+fn import_root() -> Option<std::path::PathBuf> {
+    std::env::var("RUSTY_IMPORT").ok().map(std::path::PathBuf::from).filter(|p| p.is_dir())
+}
+
+/// Does this folder look like a Minecraft server? Returns the edition.
+fn looks_like_server(dir: &std::path::Path) -> Option<Edition> {
+    if dir.join("bedrock_server").exists() || dir.join("bedrock_server.exe").exists() {
+        return Some(Edition::Bedrock);
+    }
+    let has_jar = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).any(|e| e.path().extension().map(|x| x == "jar").unwrap_or(false));
+    (has_jar || dir.join("server.properties").exists() || dir.join("libraries").is_dir()).then_some(Edition::Java)
+}
+
+/// Server folders that can be imported from the old data folder (for example a Crafty server copied there).
+pub async fn import_sources(user: AuthUser) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let mut found = Vec::new();
+    if let Some(root) = import_root() {
+        for top in std::fs::read_dir(&root).into_iter().flatten().filter_map(|e| e.ok()) {
+            let name = top.file_name().to_string_lossy().to_string();
+            if !top.path().is_dir() || ["servers", "backups", "java", "certs", "tmp"].contains(&name.as_str()) {
+                if name == "servers" {
+                    // Old Rusty Panel servers are copied on their own, but list loose ones too.
+                }
+                continue;
+            }
+            // The folder itself, or folders one level down (like a copied "servers" folder from Crafty).
+            if let Some(ed) = looks_like_server(&top.path()) {
+                found.push(json!({ "path": name, "edition": ed }));
+            } else {
+                for sub in std::fs::read_dir(top.path()).into_iter().flatten().filter_map(|e| e.ok()).filter(|e| e.path().is_dir()) {
+                    if let Some(ed) = looks_like_server(&sub.path()) {
+                        found.push(json!({ "path": format!("{name}/{}", sub.file_name().to_string_lossy()), "edition": ed }));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Json(json!({ "available": import_root().is_some(), "folders": found })))
+}
+
+/// After the files are in place: pick the server jar, fix the port, and save the server.
+fn finish_import(st: &AppState, name: String, edition: Edition, flavor: String, port: Option<u16>, memory: Option<u32>, dir: &std::path::Path, id: String) -> ApiResult<ServerConfig> {
+    let mut notes = Vec::new();
+    if edition == Edition::Bedrock {
+        if !dir.join("bedrock_server").exists() {
+            return Err(AppError::bad("That has no bedrock_server in it. Import the folder of a Bedrock Dedicated Server (Linux version)."));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir.join("bedrock_server"), std::fs::Permissions::from_mode(0o755));
+        }
+    } else if flavor == "custom" && !dir.join("server.jar").exists() {
+        // Use the biggest jar at the top as server.jar.
+        let jar = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok()).filter(|e| e.path().extension().map(|x| x == "jar").unwrap_or(false)).max_by_key(|e| e.metadata().map(|m| m.len()).unwrap_or(0));
+        match jar {
+            Some(j) => {
+                std::fs::rename(j.path(), dir.join("server.jar"))?;
+                notes.push(format!("Renamed {} to server.jar.", j.file_name().to_string_lossy()));
+            }
+            None if dir.join("libraries").is_dir() => notes.push("No server jar found. If this is a Forge or NeoForge server, pick that type in Config.".into()),
+            None => notes.push("No server jar found. Upload one as server.jar in Files.".into()),
+        }
+    }
+    let port = port.unwrap_or_else(|| free_port(st, edition));
+    check_port(st, port, None)?;
+    let memory = memory.unwrap_or_else(|| st.store.read(|d| d.settings.default_memory_mb)).clamp(512, 65536);
+    let mut cfg = ServerConfig::new(name, edition, flavor, "imported".into(), port, memory);
+    cfg.id = id;
+    if edition == Edition::Java {
+        let _ = set_properties(&dir.join("server.properties"), &[("server-port", port.to_string())]);
+    } else {
+        let _ = set_properties(&dir.join("server.properties"), &[("server-port", port.to_string()), ("server-portv6", (port as u32 + 1).min(65535).to_string())]);
+    }
+    st.store.write(|d| d.servers.push(cfg.clone()))?;
+    let rt = st.manager.get(&cfg);
+    rt.push(format!("[Rusty Panel] Imported the server on port {port}."));
+    for n in notes {
+        rt.push(format!("[Rusty Panel] {n}"));
+    }
+    Ok(cfg)
+}
+
+/// Copy a folder, keeping file modes.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<u64> {
+    let mut n = 0;
+    for entry in walkdir::WalkDir::new(from).follow_links(false).into_iter().filter_map(|e| e.ok()) {
+        let rel = entry.path().strip_prefix(from).unwrap_or(entry.path());
+        let out = to.join(rel);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&out)?;
+        } else if entry.file_type().is_file() {
+            if let Some(p) = out.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            std::fs::copy(entry.path(), &out)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// If a zip holds one folder with everything in it, use what's inside that folder.
+fn lift_single_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    let entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    if entries.len() == 1 && entries[0].path().is_dir() && looks_like_server(dir).is_none() {
+        let inner = entries[0].path();
+        let tmp = dir.with_extension("lift");
+        std::fs::rename(&inner, &tmp)?;
+        std::fs::remove_dir_all(dir)?;
+        std::fs::rename(&tmp, dir)?;
+    }
+    Ok(())
+}
+
+/// Import an existing server: upload a zip of its folder, or pick a folder from the old data folder.
+pub async fn import_server(State(st): State<AppState>, user: AuthUser, mut mp: axum::extract::Multipart) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let (mut name, mut edition, mut flavor, mut port, mut memory, mut folder) = (String::new(), String::new(), String::from("custom"), None, None, String::new());
+    let id = uuid::Uuid::new_v4().to_string();
+    let staging = st.data_dir.join("tmp").join(format!("import-{id}.zip"));
+    let mut got_zip = false;
+    while let Some(mut field) = mp.next_field().await.map_err(|e| AppError::bad(e.to_string()))? {
+        match field.name().unwrap_or_default() {
+            "file" => {
+                use tokio::io::AsyncWriteExt;
+                let mut f = tokio::fs::File::create(&staging).await?;
+                while let Some(chunk) = field.chunk().await.map_err(|e| AppError::bad(e.to_string()))? {
+                    f.write_all(&chunk).await?;
+                }
+                f.flush().await?;
+                got_zip = true;
+            }
+            "name" => name = field.text().await.unwrap_or_default(),
+            "edition" => edition = field.text().await.unwrap_or_default(),
+            "flavor" => flavor = field.text().await.unwrap_or_default(),
+            "port" => port = field.text().await.ok().and_then(|t| t.trim().parse::<u16>().ok()),
+            "memory_mb" => memory = field.text().await.ok().and_then(|t| t.trim().parse::<u32>().ok()),
+            "folder" => folder = field.text().await.unwrap_or_default(),
+            _ => {}
+        }
+    }
+    let name = name.trim().chars().take(60).collect::<String>();
+    if name.is_empty() {
+        let _ = std::fs::remove_file(&staging);
+        return Err(AppError::bad("Give the server a name"));
+    }
+    let dir = st.server_dir(&id);
+    let result: ApiResult<()> = async {
+        if got_zip {
+            let (z, d) = (staging.clone(), dir.clone());
+            tokio::task::spawn_blocking(move || -> ApiResult<()> {
+                crate::backups::unzip_into(&z, &d).map_err(|e| AppError::bad(format!("That isn't a zip of a server folder ({e})")))?;
+                lift_single_folder(&d)?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| AppError::bad(e.to_string()))??;
+        } else if !folder.trim().is_empty() {
+            let root = import_root().ok_or_else(|| AppError::bad("There's no folder to import from"))?;
+            let rel = std::path::Path::new(folder.trim());
+            if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                return Err(AppError::bad("Pick a folder from the list"));
+            }
+            let src = root.join(rel);
+            if !src.is_dir() {
+                return Err(AppError::bad("That folder isn't there any more"));
+            }
+            let d = dir.clone();
+            tokio::task::spawn_blocking(move || copy_tree(&src, &d)).await.map_err(|e| AppError::bad(e.to_string()))??;
+        } else {
+            return Err(AppError::bad("Pick a zip of the server folder, or a folder to import"));
+        }
+        Ok(())
+    }
+    .await;
+    let _ = std::fs::remove_file(&staging);
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    let edition = match edition.as_str() {
+        "bedrock" => Edition::Bedrock,
+        "java" => Edition::Java,
+        _ => looks_like_server(&dir).unwrap_or(Edition::Java),
+    };
+    let flavor = if edition == Edition::Bedrock { "bedrock".to_string() } else if crate::flavors::get(&flavor).is_some() { flavor } else { "custom".into() };
+    match finish_import(&st, name, edition, flavor, port, memory, &dir, id) {
+        Ok(cfg) => Ok(Json(server_json(&st, &cfg))),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(e)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CloneBody {
+    #[serde(default)]
+    name: String,
+}
+
+/// Make a copy of a stopped server, with its files, config and schedules, on a new port.
+pub async fn clone_server(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(b): Json<CloneBody>) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let src = st.server(&id)?;
+    if st.manager.get(&src).status() != Status::Stopped {
+        return Err(AppError::conflict("Stop the server before cloning it, so the copy has whole world files"));
+    }
+    let mut cfg = src.clone();
+    cfg.id = uuid::Uuid::new_v4().to_string();
+    cfg.name = if b.name.trim().is_empty() { format!("{} (copy)", src.name) } else { b.name.trim().to_string() }.chars().take(60).collect();
+    cfg.port = free_port(&st, cfg.edition);
+    cfg.auto_start = false;
+    cfg.created = chrono::Utc::now().timestamp();
+    for j in cfg.schedules.iter_mut() {
+        j.id = uuid::Uuid::new_v4().to_string();
+    }
+    let (from, to) = (st.server_dir(&id), st.server_dir(&cfg.id));
+    let n = tokio::task::spawn_blocking(move || copy_tree(&from, &to)).await.map_err(|e| AppError::bad(e.to_string()))??;
+    let dir = st.server_dir(&cfg.id);
+    if cfg.edition == Edition::Java {
+        let _ = set_properties(&dir.join("server.properties"), &[("server-port", cfg.port.to_string())]);
+    } else {
+        let _ = set_properties(&dir.join("server.properties"), &[("server-port", cfg.port.to_string()), ("server-portv6", (cfg.port as u32 + 1).min(65535).to_string())]);
+    }
+    st.store.write(|d| d.servers.push(cfg.clone()))?;
+    st.manager.get(&cfg).push(format!("[Rusty Panel] Copied {n} files from {} onto port {}.", src.name, cfg.port));
+    Ok(Json(server_json(&st, &cfg)))
 }

@@ -1,6 +1,6 @@
 [package]
 name = "rusty-panel"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Rusty Panel: a web panel for running Minecraft Java and Bedrock servers"
 license = "MIT"
@@ -9,6 +9,7 @@ license = "MIT"
 axum = { version = "0.8", features = ["ws", "multipart"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["limit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -30,6 +31,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rustls-pemfile = "2"
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+totp-rs = { version = "5", default-features = false, features = ["otpauth", "gen_secret"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+sha2 = "0.10"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server", "server-auto", "tokio", "service", "http1", "http2"] }
 

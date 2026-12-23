@@ -4,14 +4,45 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Admin,
+    #[default]
     User,
 }
 
+/// What a normal user may do on the servers they can open (admins can do everything).
+pub const PERMISSIONS: &[(&str, &str)] = &[
+    ("power", "Start, stop and restart"),
+    ("commands", "Send console commands"),
+    ("players", "Manage players"),
+    ("files", "Use the file manager"),
+    ("backups", "Make and restore backups"),
+    ("schedule", "Change schedules"),
+    ("config", "Change the config"),
+    ("addons", "Install add-ons"),
+    ("update", "Install and update server software"),
+];
+
+pub fn all_permissions() -> Vec<String> {
+    PERMISSIONS.iter().map(|(p, _)| p.to_string()).collect()
+}
+
+/// A key that lets a script use the API as this user. Only a hash of it is kept.
 #[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ApiKey {
+    pub id: String,
+    pub name: String,
+    /// The first characters, so the user can tell keys apart.
+    pub prefix: String,
+    pub hash: String,
+    pub created: i64,
+    #[serde(default)]
+    pub last_used: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct User {
     pub id: String,
     pub username: String,
@@ -21,6 +52,19 @@ pub struct User {
     #[serde(default)]
     pub servers: Vec<String>,
     pub created: i64,
+    #[serde(default = "all_permissions")]
+    pub permissions: Vec<String>,
+    /// Two-factor sign-in secret (base32), when turned on.
+    #[serde(default)]
+    pub totp_secret: Option<String>,
+    /// A secret being set up, until the first code is confirmed.
+    #[serde(default)]
+    pub totp_pending: Option<String>,
+    /// Hashes of one-time recovery codes for two-factor sign-in.
+    #[serde(default)]
+    pub recovery_codes: Vec<String>,
+    #[serde(default)]
+    pub api_keys: Vec<ApiKey>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,6 +121,15 @@ pub struct ServerConfig {
     /// "auto" (pick by Minecraft version), "system", or a major version like "21".
     #[serde(default = "default_java")]
     pub java_version: String,
+    /// Folders, files or "*.ext" left out of backups.
+    #[serde(default)]
+    pub backup_exclude: Vec<String>,
+    /// Compress backups (smaller, slower). Off stores files as they are.
+    #[serde(default = "yes")]
+    pub backup_compress: bool,
+    /// Make a backup before installing or updating the server software.
+    #[serde(default = "yes")]
+    pub backup_before_update: bool,
 }
 
 fn default_java() -> String {
@@ -155,6 +208,9 @@ impl ServerConfig {
             show_on_status: false,
             schedules: vec![],
             java_version: default_java(),
+            backup_exclude: Vec::new(),
+            backup_compress: true,
+            backup_before_update: true,
         }
     }
 
@@ -195,6 +251,25 @@ pub struct Settings {
     /// How many backups to keep per server; older ones are deleted. 0 keeps all.
     #[serde(default)]
     pub max_backups: u32,
+    #[serde(default)]
+    pub webhooks: Vec<Webhook>,
+}
+
+/// Sends server events to Discord or any address that takes JSON.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Webhook {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    /// "discord" or "json"
+    pub kind: String,
+    /// Event kinds, see events::KINDS
+    pub events: Vec<String>,
+    /// Server ids; empty means every server.
+    #[serde(default)]
+    pub servers: Vec<String>,
+    #[serde(default = "yes")]
+    pub enabled: bool,
 }
 
 pub fn default_cf_proxy() -> String {
@@ -225,6 +300,7 @@ impl Default for Settings {
             accent: default_accent(),
             default_memory_mb: default_memory(),
             max_backups: 0,
+            webhooks: Vec::new(),
         }
     }
 }
@@ -316,6 +392,8 @@ mod tests {
                 role: Role::Admin,
                 servers: vec![],
                 created: 0,
+                permissions: all_permissions(),
+                ..Default::default()
             })
         })
         .unwrap();

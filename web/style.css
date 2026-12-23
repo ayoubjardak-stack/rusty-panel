@@ -204,3 +204,11 @@ optgroup { color: var(--muted); }
 .preset { flex-direction: column; align-items: flex-start; gap: 3px; padding: 12px 14px; text-align: left; }
 .preset span { color: var(--muted); font-size: 12px; }
 .preset.once { border-style: dashed; }
+
+.perm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 2px 12px; margin: 6px 0 12px; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; }
+.grid-2 > .card { margin: 0; }
+.qr { display: flex; justify-content: center; margin: 8px 0; }
+.qr svg { background: #fff; padding: 6px; border-radius: 8px; width: 200px; height: 200px; }
+pre.recovery { background: var(--bg-2, rgba(127,127,127,.12)); padding: 12px; border-radius: 8px; text-align: center; font-size: 15px; line-height: 1.7; }
+textarea { width: 100%; box-sizing: border-box; }
