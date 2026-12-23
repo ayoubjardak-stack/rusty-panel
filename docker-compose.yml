@@ -12,6 +12,7 @@ services:
       - "${PANEL_PORT:-8000}:8000"                                          # the panel: https://localhost:8000
       - "${JAVA_PORTS:-25500-25600}:${JAVA_PORTS:-25500-25600}/tcp"         # Java servers, Velocity and RCON
       - "${BEDROCK_PORTS:-19132-19232}:${BEDROCK_PORTS:-19132-19232}/udp"   # Bedrock servers (each uses its port and the next)
+      - "${BEDROCK_PORTS:-19132-19232}:${BEDROCK_PORTS:-19132-19232}/tcp"   # newer Bedrock servers also need TCP on their port
       - "${EXTRA_PORTS:-8100-8150}:${EXTRA_PORTS:-8100-8150}/tcp"           # web maps like BlueMap (8100) and Dynmap (8123)
     volumes:
       # Servers, backups and panel settings live in a Docker volume: on Windows that is much

@@ -6,22 +6,27 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY web ./web
+# Downloaded crates and compiled parts are kept between builds (cache mounts), so an update
+# only compiles Rusty Panel itself instead of every library again.
 # The optional "ca" secret is only for building behind a company proxy; normal builds skip it.
 RUN --mount=type=secret,id=ca,required=false \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/target \
     if [ -f /run/secrets/ca ]; then export CARGO_HTTP_CAINFO=/run/secrets/ca; fi; \
-    cargo build --release --locked
+    cargo build --release --locked && cp target/release/rusty-panel /rusty-panel
 
 FROM eclipse-temurin:25-jre
 # curl brings libcurl, which the Bedrock Dedicated Server needs. tini forwards stop signals.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl tini unzip \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/target/release/rusty-panel /usr/local/bin/rusty-panel
+COPY --from=build /rusty-panel /usr/local/bin/rusty-panel
 ENV RUSTY_DATA=/data \
     RUSTY_PORT=8000
 VOLUME /data
 WORKDIR /data
-# Panel, Java servers (TCP), Bedrock servers (UDP)
-EXPOSE 8000 25500-25600 19132-19232/udp 8100-8150
+# Panel, Java servers (TCP), Bedrock servers (UDP, and TCP for newer ones), web maps
+EXPOSE 8000 25500-25600 19132-19232/udp 19132-19232 8100-8150
 HEALTHCHECK --interval=30s --timeout=5s CMD curl -fsk https://localhost:8000/healthz || curl -fs http://localhost:8000/healthz || exit 1
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/rusty-panel"]

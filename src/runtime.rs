@@ -401,10 +401,21 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
         }
         _ => {
             let mut pairs = vec![("server-port", cfg.port.to_string())];
+            let props = dir.join("server.properties");
             if cfg.edition == Edition::Bedrock {
                 pairs.push(("server-portv6", (cfg.port as u32 + 1).min(65535).to_string()));
+                // Newer Bedrock servers (NetherNet) also use a UDP port setting of their own.
+                if property(&props, "server-udp-ports").is_some() {
+                    pairs.push(("server-udp-ports", cfg.port.to_string()));
+                }
+                let ip = cfg.public_ip.trim();
+                if !ip.is_empty() {
+                    pairs.push(("server-public-ip", ip.to_string()));
+                } else if property(&props, "server-public-ip").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                    pairs.push(("server-public-ip", String::new()));
+                }
             }
-            set_properties(&dir.join("server.properties"), &pairs).map_err(|e| e.to_string())?;
+            set_properties(&props, &pairs).map_err(|e| e.to_string())?;
         }
     }
 

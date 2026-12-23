@@ -30,6 +30,7 @@ fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
         "ignored_exit_codes": cfg.ignored_exit_codes, "log_days": cfg.log_days, "crash_detection": cfg.crash_detection,
         "count_players": cfg.count_players, "show_on_status": cfg.show_on_status,
         "addons": crate::flavors::addons(&cfg.flavor),
+        "public_ip": cfg.public_ip,
         "backup_exclude": cfg.backup_exclude, "backup_compress": cfg.backup_compress, "backup_before_update": cfg.backup_before_update,
         "java_version": cfg.java_version, "java_auto": crate::java::auto(cfg), "java_system": crate::java::system_major(),
         "flavor_label": crate::flavors::get(&cfg.flavor).map(|f| f.label).unwrap_or(if cfg.edition == Edition::Bedrock { "Bedrock" } else { "Custom" }),
@@ -186,6 +187,7 @@ pub struct ServerUpdate {
     backup_exclude: Option<Vec<String>>,
     backup_compress: Option<bool>,
     backup_before_update: Option<bool>,
+    public_ip: Option<String>,
 }
 
 pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(u): Json<ServerUpdate>) -> ApiResult<Json<Value>> {
@@ -210,6 +212,11 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
         let ok = j == "auto" || j == "system" || j.parse::<u32>().map(|m| crate::java::CHOICES.contains(&m)).unwrap_or(false);
         if !ok {
             return Err(AppError::bad("Pick Auto, System or a Java version from the list"));
+        }
+    }
+    if let Some(ip) = u.public_ip.as_deref().map(str::trim).filter(|ip| !ip.is_empty()) {
+        if ip.parse::<std::net::IpAddr>().is_err() {
+            return Err(AppError::bad("Write the address as numbers, like 192.168.1.20"));
         }
     }
     // Only admins may change what program the panel runs.
@@ -271,6 +278,9 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
         }
         if let Some(v) = u.backup_before_update {
             s.backup_before_update = v;
+        }
+        if let Some(v) = u.public_ip {
+            s.public_ip = v.trim().to_string();
         }
         Ok(s.clone())
     })??;

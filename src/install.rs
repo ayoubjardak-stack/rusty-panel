@@ -403,6 +403,7 @@ pub fn extract_bedrock(zip_path: &Path, dir: &Path, rt: Option<&Runtime>) -> Res
     let mut zip = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
     // First pass: decide what to write, and make every folder once.
     let mut jobs: Vec<(usize, std::path::PathBuf, bool)> = Vec::new();
+    let mut merge_properties: Vec<(usize, std::path::PathBuf)> = Vec::new();
     let mut dirs = std::collections::BTreeSet::new();
     for i in 0..zip.len() {
         let entry = zip.by_index_raw(i)?;
@@ -413,6 +414,11 @@ pub fn extract_bedrock(zip_path: &Path, dir: &Path, rt: Option<&Runtime>) -> Res
             continue;
         }
         let name = rel.to_string_lossy().replace('\\', "/");
+        if name == "server.properties" && out.exists() {
+            // Take Mojang's new file (it may have new settings) and put the owner's values back on top.
+            merge_properties.push((i, out));
+            continue;
+        }
         if BEDROCK_KEEP.contains(&name.as_str()) && out.exists() {
             continue;
         }
@@ -420,6 +426,14 @@ pub fn extract_bedrock(zip_path: &Path, dir: &Path, rt: Option<&Runtime>) -> Res
             dirs.insert(p.to_path_buf());
         }
         jobs.push((i, out, name == "bedrock_server"));
+    }
+    for (i, out) in merge_properties {
+        let mut fresh = String::new();
+        std::io::Read::read_to_string(&mut zip.by_index(i)?, &mut fresh)?;
+        let mine = crate::runtime::read_properties(&out);
+        std::fs::write(&out, fresh)?;
+        let pairs: Vec<(&str, String)> = mine.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        set_properties(&out, &pairs)?;
     }
     drop(zip);
     for d in &dirs {
@@ -551,12 +565,13 @@ mod tests {
         let mut w = zip::ZipWriter::new(std::fs::File::create(&zp).unwrap());
         let o = zip::write::SimpleFileOptions::default();
         w.start_file("server.properties", o).unwrap();
-        w.write_all(b"server-name=Default\n").unwrap();
+        w.write_all(b"# comment\nserver-name=Default\ngamemode=survival\nserver-udp-ports=19132\n").unwrap();
         w.start_file("bedrock_server", o).unwrap();
         w.write_all(b"#!/bin/sh\n").unwrap();
         w.finish().unwrap();
         extract_bedrock(&zp, dir.path(), None).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.path().join("server.properties")).unwrap(), "server-name=Mine\n");
+        let props = std::fs::read_to_string(dir.path().join("server.properties")).unwrap();
+        assert!(props.contains("server-name=Mine\n") && props.contains("gamemode=survival") && props.contains("server-udp-ports=19132") && !props.contains("Default"), "{props}");
         assert!(dir.path().join("bedrock_server").exists());
     }
 

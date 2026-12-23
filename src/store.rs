@@ -130,6 +130,9 @@ pub struct ServerConfig {
     /// Make a backup before installing or updating the server software.
     #[serde(default = "yes")]
     pub backup_before_update: bool,
+    /// Bedrock: the address players use to reach this PC, for server-public-ip. Empty leaves it out.
+    #[serde(default)]
+    pub public_ip: String,
 }
 
 fn default_java() -> String {
@@ -211,6 +214,7 @@ impl ServerConfig {
             backup_exclude: Vec::new(),
             backup_compress: true,
             backup_before_update: true,
+            public_ip: String::new(),
         }
     }
 

@@ -354,6 +354,22 @@ async function createServerModal() {
 }
 
 // ---------- server page ----------
+function joinBox(s) {
+  const here = location.hostname;
+  const lan = here && !["localhost", "127.0.0.1", "::1", "[::1]"].includes(here) ? here : "";
+  const java = s.edition === "java";
+  const where = java ? "Multiplayer, then Add Server" : "Play, then the Servers tab, then Add Server";
+  const addr = (host) => (java ? `<span class="mono">${esc(host)}${s.port === 25565 ? "" : ":" + s.port}</span>` : `<span class="mono">${esc(host)}</span>, port <span class="mono">${s.port}</span>`);
+  return `<h2>How to join</h2>
+    <p class="small">In Minecraft ${java ? "Java" : "Bedrock"}, open <b>${where}</b>.</p>
+    <div class="join-grid">
+      <div><span class="muted small">On this PC</span><div>${addr("localhost")}</div></div>
+      <div><span class="muted small">Other devices on your Wi-Fi</span><div>${lan ? addr(lan) : `your PC's IP, ${java ? "with :" + s.port : "port " + s.port}`}</div>
+        ${lan ? "" : `<div class="muted small">To find it, open Command Prompt on this PC, type <span class="mono">ipconfig</span>, and use the IPv4 Address.</div>`}</div>
+      <div><span class="muted small">Friends far away</span><div class="small">Forward port ${s.port} (${java ? "TCP" : "UDP and TCP"}) on your router to this PC, then they use your public IP.</div></div>
+    </div>
+    <p class="muted small" style="margin:10px 0 0">The server must say Online first. If Crafty or another server on this PC also uses port ${s.port}, Minecraft can reach the wrong one: change the port here in Config (for example to ${java ? s.port + 10 : s.port + 10}) and restart.</p>`;
+}
 const TAB_PERM = { schedule: "schedule", backups: "backups", files: "files", config: "config", players: "players", addons: "addons", update: "update" };
 const can = (perm) => isAdmin() || (state.me && (state.me.permissions || []).includes(perm));
 const canTab = (k) => !TAB_PERM[k] || can(TAB_PERM[k]);
@@ -368,6 +384,7 @@ async function pageServer(id, tab = "terminal") {
       <div class="row" id="sv-power"></div>
     </div>
     <div class="card details" id="sv-stats"></div>
+    <div class="card join" id="sv-join">${joinBox(s)}</div>
     <div class="tabs">${TABS.filter(([k]) => canTab(k)).map(([k, label]) => `<a href="#/server/${id}/${k}" class="${tab === k ? "active" : ""}">${label}</a>`).join("")}</div>
     <div id="tab"></div>`);
   $("#crumb").textContent = "Servers / " + s.name;
@@ -718,7 +735,8 @@ async function tabConfig(s) {
       <form id="cfg">
       <div class="form-grid">
         ${field("name", "Name", "", s.name, 'maxlength="60"')}
-        ${field("port", "Port", java ? "TCP" : "UDP, the next port is used for IPv6", s.port, 'type="number" min="1024" max="65535"')}
+        ${field("port", "Port", java ? "TCP" : "UDP and TCP, the next port is used for IPv6", s.port, 'type="number" min="1024" max="65535"')}
+        ${java ? "" : field("public_ip", "Public address", "- only if players far away can't join: your PC's IP as others reach it. Leave empty for most setups.", s.public_ip || "", 'placeholder="192.168.1.20" class="mono"')}
         ${java && s.flavor !== "pumpkin" ? field("memory_mb", "Memory (MB)", "", s.memory_mb, 'type="number" min="512" step="256"') + field("java_args", "Extra Java arguments", "", s.java_args, 'placeholder="-XX:+UseG1GC"') : ""}
       </div>
       ${java && s.flavor !== "pumpkin" ? `<label><span><b>Java version</b> &nbsp;- Auto picks the Java this Minecraft version needs and downloads it the first time</span>
@@ -762,6 +780,7 @@ async function tabConfig(s) {
       count_players: f.count_players.checked, show_on_status: f.show_on_status.checked,
     };
     if (isAdmin()) body.exec_command = f.exec_command.value;
+    if (f.public_ip) body.public_ip = f.public_ip.value;
     if (f.java_version) body.java_version = f.java_version.value;
     if (f.memory_mb) { body.memory_mb = num("memory_mb"); body.java_args = f.java_args.value; }
     if (await run(() => api("PUT", "/servers/" + s.id, body), "Saved")) pageServer(s.id, "config");

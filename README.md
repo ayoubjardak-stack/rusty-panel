@@ -64,7 +64,7 @@ Like Crafty, the panel opens wide port ranges, so you can run many servers:
 | --- | --- |
 | The panel | 8000 |
 | Java servers | 25500 to 25600 (TCP). Covers 25565, Velocity's first-start port 25577 and RCON on 25575. |
-| Bedrock servers | 19132 to 19232 (UDP). Each Bedrock server uses its port and the next one. |
+| Bedrock servers | 19132 to 19232 (UDP and TCP). Each Bedrock server uses its port and the next one. Newer Bedrock servers also need TCP on their port. |
 | Extra | 8100 to 8150 (TCP), for plugins with a web page like BlueMap (8100) or Dynmap (8123). |
 
 New servers get a free port from these ranges, and the create window shows them. To change the ranges, copy `.env.example` to `.env`, edit the numbers and run `docker compose up -d`.
