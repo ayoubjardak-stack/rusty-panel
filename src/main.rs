@@ -4,6 +4,7 @@ mod addons;
 mod api;
 mod auth;
 mod backups;
+mod curseforge;
 mod error;
 mod files;
 mod install;
@@ -27,6 +28,7 @@ pub struct Inner {
     pub sessions: auth::Sessions,
     pub manager: runtime::Manager,
     pub http: reqwest::Client,
+    pub curseforge: curseforge::Cache,
     sys: Mutex<sysinfo::System>,
 }
 
@@ -76,6 +78,7 @@ macro_rules! asset {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/setup", get(auth::setup_status).post(auth::setup))
+        .route("/appearance", get(api::appearance))
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
@@ -90,6 +93,7 @@ pub fn router(state: AppState) -> Router {
         .route("/servers/{id}/power", post(api::power))
         .route("/servers/{id}/command", post(api::command))
         .route("/servers/{id}/reinstall", post(api::reinstall))
+        .route("/servers/{id}/install-upload", post(api::install_upload))
         .route("/servers/{id}/console", get(api::console_ws))
         .route("/servers/{id}/players", get(api::known_players).post(api::player_action))
         .route("/servers/{id}/properties", get(api::get_properties).put(api::put_properties))
@@ -103,6 +107,7 @@ pub fn router(state: AppState) -> Router {
         .route("/servers/{id}/backups", get(backups::list).post(backups::create))
         .route("/servers/{id}/backups/{name}", get(backups::download).delete(backups::delete))
         .route("/servers/{id}/backups/{name}/restore", post(backups::restore))
+        .route("/servers/{id}/addons/sources", get(addons::sources))
         .route("/servers/{id}/addons/search", get(addons::search))
         .route("/servers/{id}/addons/install", post(addons::install))
         .route("/servers/{id}/addons/upload", post(addons::upload))
@@ -133,6 +138,7 @@ pub fn build_state(data_dir: PathBuf) -> store::anyhow_lite::Result<AppState> {
         sessions: auth::Sessions::default(),
         manager: runtime::Manager::default(),
         http: install::client(),
+        curseforge: curseforge::Cache::default(),
         sys: Mutex::new(sysinfo::System::new()),
     })))
 }

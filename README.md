@@ -12,9 +12,11 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **File manager**: browse, edit text files (Ctrl+S saves), upload by drag and drop, download, rename, delete, new files and folders.
 - **Backups**: zip the whole server (the server is told to save first), download, restore and delete.
 - **Built-in add-on store**:
-  - Java: search and install plugins and data packs from [Modrinth](https://modrinth.com), matched to your server's version and type.
-  - Bedrock: a catalog of add-ons from GitHub releases (admins can add more), plus upload of `.mcaddon` and `.mcpack` files. Packs are unpacked and turned on for the world automatically.
-- **Config**: name, port, memory, Java arguments, start-with-panel, a `server.properties` editor and one-click software updates.
+  - Java: plugins and data packs from [Modrinth](https://modrinth.com) and [CurseForge](https://www.curseforge.com/minecraft), matched to your server's version.
+  - Bedrock: add-ons, texture packs and maps from CurseForge, a catalog of add-ons from GitHub releases (admins can add more), and upload of `.mcaddon`, `.mcpack` and `.mcworld` files. Packs are unpacked and turned on for the world automatically.
+- **Update Center**: change the Java version, get the newest Bedrock server, or upload server files yourself (a Bedrock server zip from minecraft.net, or any server jar).
+- **Config**: name, port, memory, Java arguments, start-with-panel and a `server.properties` editor.
+- **Panel settings**: panel name, dark or light theme, accent colour, memory for new servers, how many backups to keep, the CurseForge API key and the Bedrock catalog.
 - **Users and logins**: admin and user roles, per-server access for users, password changes. Passwords are stored with Argon2.
 
 ## Run it with Docker (Windows, Mac or Linux)
@@ -64,7 +66,13 @@ Settings come from environment variables:
 | `RUSTY_DATA` | `./data` | Folder for servers, backups and `panel.json` |
 | `JAVA_BIN` | `java` | The Java program used to run Java servers |
 
+## CurseForge
+
+CurseForge needs a free API key. Sign in at [console.curseforge.com](https://console.curseforge.com/), open **API keys**, copy your key and paste it in **Panel settings > CurseForge**. Some CurseForge authors only allow downloads on the CurseForge site; for those, download the file there and use **Upload** in the add-on store.
+
 ## Notes
+
+- If the Bedrock download fails, open the server's **Update Center**, download the **Ubuntu (Linux)** Bedrock server zip from [minecraft.net](https://www.minecraft.net/en-us/download/server/bedrock) and upload it there.
 
 - Creating a server asks you to accept the [Minecraft EULA](https://aka.ms/MinecraftEULA).
 - Bedrock add-ons that need experiments (like Beta APIs) only work in a world that had those experiments on when it was made. Make the world in Minecraft with them on, then upload the world folder to `worlds/` in Files.

@@ -14,8 +14,12 @@ use serde_json::{json, Value};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-pub const MODRINTH: &str = "https://api.modrinth.com/v2";
-pub const GITHUB_API: &str = "https://api.github.com";
+pub fn modrinth() -> String {
+    std::env::var("MODRINTH_API_URL").unwrap_or_else(|_| "https://api.modrinth.com/v2".into())
+}
+pub fn github_api() -> String {
+    std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into())
+}
 
 // ---------- Java (Modrinth) ----------
 
@@ -43,7 +47,8 @@ pub fn modrinth_search_url(query: &str, kind: &str, cfg: &ServerConfig, offset: 
     }
     let facets = serde_json::to_string(&facets).unwrap();
     format!(
-        "{MODRINTH}/search?query={}&facets={}&limit=20&offset={}&index=relevance",
+        "{}/search?query={}&facets={}&limit=20&offset={}&index=relevance",
+        modrinth(),
         urlencoding::encode(query),
         urlencoding::encode(&facets),
         offset
@@ -315,10 +320,99 @@ pub fn pick_release_asset(release: &Value) -> Option<(String, String)> {
     None
 }
 
+pub struct Installed {
+    pub names: Vec<String>,
+    pub hint: String,
+}
+
+const RESTART: &str = "Restart the server to load it.";
+
+/// Put a downloaded add-on file where it belongs on the server.
+pub fn install_file(dir: &Path, edition: Edition, kind: &str, name: &str, bytes: &[u8]) -> Result<Installed> {
+    let fname = safe_file_name(name).ok_or("Bad file name")?;
+    let lower = fname.to_lowercase();
+    match edition {
+        Edition::Java => {
+            let target = if lower.ends_with(".jar") && kind != "datapack" {
+                dir.join("plugins")
+            } else if lower.ends_with(".zip") {
+                java_target_dir(dir, "datapack")
+            } else {
+                return Err(format!("{fname} isn't a .jar plugin or a .zip data pack").into());
+            };
+            std::fs::create_dir_all(&target)?;
+            std::fs::write(target.join(&fname), bytes)?;
+            Ok(Installed { names: vec![fname], hint: RESTART.into() })
+        }
+        Edition::Bedrock => {
+            if lower.ends_with(".mcworld") || (kind == "map" && is_world_zip(bytes)) {
+                let world = install_bedrock_world(dir, &fname, bytes)?;
+                let hint = format!("The world was saved as \"{world}\". To play it, set level-name to {world} in Config and restart.");
+                return Ok(Installed { names: vec![world], hint });
+            }
+            let packs = install_bedrock_packs(dir, bytes)?;
+            Ok(Installed { names: packs.into_iter().map(|p| p.name).collect(), hint: RESTART.into() })
+        }
+    }
+}
+
+fn is_world_zip(bytes: &[u8]) -> bool {
+    zip::ZipArchive::new(Cursor::new(bytes))
+        .map(|mut z| (0..z.len()).any(|i| z.by_index(i).map(|e| e.name().ends_with("level.dat")).unwrap_or(false)))
+        .unwrap_or(false)
+}
+
+/// Unpack a Bedrock world (.mcworld) into its own folder under worlds/. Returns the folder name.
+pub fn install_bedrock_world(dir: &Path, file_name: &str, bytes: &[u8]) -> Result<String> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
+    let names: Vec<String> = (0..zip.len()).filter_map(|i| zip.by_index(i).ok().and_then(|e| e.enclosed_name().map(|p| p.to_string_lossy().replace('\\', "/")))).collect();
+    let level = names.iter().filter(|n| n.ends_with("level.dat")).min_by_key(|n| n.len()).ok_or("That file has no world in it (no level.dat)")?;
+    let prefix = level.trim_end_matches("level.dat").to_string();
+    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "world".into());
+    let base = clean_name(&stem);
+    let worlds = dir.join("worlds");
+    let mut folder = base.clone();
+    let mut n = 2;
+    while worlds.join(&folder).exists() {
+        folder = format!("{base}_{n}");
+        n += 1;
+    }
+    let target = worlds.join(&folder);
+    std::fs::create_dir_all(&target)?;
+    for name in names.iter().filter(|x| x.starts_with(prefix.as_str()) && !x.ends_with('/')) {
+        let dest = target.join(&name[prefix.len()..]);
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let mut buf = Vec::new();
+        zip.by_name(name)?.read_to_end(&mut buf)?;
+        std::fs::write(dest, buf)?;
+    }
+    Ok(folder)
+}
+
 // ---------- HTTP handlers ----------
+
+/// Where add-ons can come from for this server, and which kinds each offers.
+pub async fn sources(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath<String>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let cfg = st.server(&id)?;
+    let cf_ready = crate::curseforge::api_key(&st).is_some();
+    let cf_kinds: Vec<Value> = crate::curseforge::kinds(cfg.edition).iter().map(|(k, label, _)| json!({ "id": k, "label": label })).collect();
+    let mut out = Vec::new();
+    match cfg.edition {
+        Edition::Java => out.push(json!({ "id": "modrinth", "label": "Modrinth", "ready": true,
+            "kinds": [{ "id": "plugin", "label": "Plugins" }, { "id": "datapack", "label": "Data packs" }] })),
+        Edition::Bedrock => out.push(json!({ "id": "catalog", "label": "Rusty Panel catalog", "ready": true, "kinds": [{ "id": "addon", "label": "Add-ons" }] })),
+    }
+    out.push(json!({ "id": "curseforge", "label": "CurseForge", "ready": cf_ready, "kinds": cf_kinds }));
+    Ok(Json(json!({ "sources": out })))
+}
 
 #[derive(Deserialize)]
 pub struct SearchQuery {
+    #[serde(default)]
+    source: String,
     #[serde(default)]
     q: String,
     #[serde(default)]
@@ -330,6 +424,9 @@ pub struct SearchQuery {
 pub async fn search(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath<String>, Query(q): Query<SearchQuery>) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
     let cfg = st.server(&id)?;
+    if q.source == "curseforge" {
+        return Ok(Json(crate::curseforge::search(&st, &cfg, &q.q, &q.kind, q.offset).await?));
+    }
     match cfg.edition {
         Edition::Java => {
             let url = modrinth_search_url(&q.q, &q.kind, &cfg, q.offset);
@@ -356,6 +453,8 @@ pub struct InstallBody {
     id: String,
     #[serde(default)]
     kind: String,
+    #[serde(default)]
+    source: String,
 }
 
 pub async fn install(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath<String>, Json(b): Json<InstallBody>) -> ApiResult<Json<Value>> {
@@ -363,12 +462,21 @@ pub async fn install(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
     let cfg = st.server(&id)?;
     let dir = st.server_dir(&id);
     let rt = st.manager.get(&cfg);
+    if b.source == "curseforge" {
+        let (bytes, name) = crate::curseforge::download(&st, &cfg, &b.id).await?;
+        let d = dir.clone();
+        let edition = cfg.edition;
+        let kind = b.kind.clone();
+        let installed = tokio::task::spawn_blocking(move || install_file(&d, edition, &kind, &name, &bytes)).await?.map_err(|e| AppError::bad(e.to_string()))?;
+        rt.push(format!("[Rusty Panel] Installed {} from CurseForge. {}", installed.names.join(", "), installed.hint));
+        return Ok(Json(json!({ "installed": installed.names, "hint": installed.hint })));
+    }
     match cfg.edition {
         Edition::Java => {
             if !b.id.chars().all(|c| c.is_ascii_alphanumeric()) {
                 return Err(AppError::bad("That isn't a Modrinth project"));
             }
-            let mut url = format!("{MODRINTH}/project/{}/version?", b.id);
+            let mut url = format!("{}/project/{}/version?", modrinth(), b.id);
             let loaders: Vec<&str> = if b.kind == "datapack" { vec!["datapack"] } else { loaders_for(&cfg.flavor) };
             if !loaders.is_empty() {
                 url.push_str(&format!("loaders={}&", urlencoding::encode(&serde_json::to_string(&loaders)?)));
@@ -393,7 +501,7 @@ pub async fn install(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
                 .ok_or_else(|| AppError::bad("That add-on isn't in the catalog"))?;
             let release: Value = st
                 .http
-                .get(format!("{GITHUB_API}/repos/{}/releases/latest", entry.repo))
+                .get(format!("{}/repos/{}/releases/latest", github_api(), entry.repo))
                 .header("Accept", "application/vnd.github+json")
                 .send()
                 .await
@@ -563,6 +671,30 @@ mod tests {
         let url = modrinth_search_url("world edit", "plugin", &cfg, 0);
         assert!(url.contains("query=world%20edit"));
         assert!(url.contains("versions%3A1.21.4"));
+    }
+
+    #[test]
+    fn installs_world_and_java_files() {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("Sky Island/level.dat", o).unwrap();
+        w.write_all(b"dat").unwrap();
+        w.start_file("Sky Island/db/CURRENT", o).unwrap();
+        w.write_all(b"x").unwrap();
+        let world = w.finish().unwrap().into_inner();
+        let dir = tempfile::tempdir().unwrap();
+        let r = install_file(dir.path(), Edition::Bedrock, "map", "Sky Island.mcworld", &world).unwrap();
+        assert_eq!(r.names, vec!["Sky_Island"]);
+        assert!(dir.path().join("worlds/Sky_Island/db/CURRENT").exists());
+        let r2 = install_file(dir.path(), Edition::Bedrock, "map", "Sky Island.mcworld", &world).unwrap();
+        assert_eq!(r2.names, vec!["Sky_Island_2"]);
+        install_file(dir.path(), Edition::Java, "plugin", "Cool.jar", b"jar").unwrap();
+        assert!(dir.path().join("plugins/Cool.jar").exists());
+        install_file(dir.path(), Edition::Java, "datapack", "pack.zip", b"zip").unwrap();
+        assert!(dir.path().join("world/datapacks/pack.zip").exists());
+        assert!(install_file(dir.path(), Edition::Java, "plugin", "x.exe", b"").is_err());
+        assert!(install_file(dir.path(), Edition::Java, "plugin", "../evil.jar", b"").map(|r| r.names == vec!["evil.jar"]).unwrap());
     }
 
     #[test]

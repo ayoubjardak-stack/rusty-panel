@@ -21,7 +21,7 @@ pub fn client() -> reqwest::Client {
 
 async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value> {
     let host = url.split('/').nth(2).unwrap_or(url).to_string();
-    let r = http.get(url).send().await.map_err(|_| format!("couldn't reach {host}. Check that the panel's PC is online."))?;
+    let r = http.get(url).send().await.map_err(|e| format!("couldn't reach {host} ({})", error_chain(&e)))?;
     let r = r.error_for_status().map_err(|e| format!("{host} answered with an error ({})", e.status().map(|s| s.to_string()).unwrap_or_default()))?;
     Ok(r.json().await?)
 }
@@ -126,10 +126,57 @@ async fn java_jar_url(http: &reqwest::Client, flavor: &str, version: &str) -> Re
     }
 }
 
+/// A browser-like User-Agent. minecraft.net refuses or drops downloads from unknown programs.
+pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// The whole cause of an error, like "error sending request: connection reset".
+pub fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = e.to_string();
+    let mut cur = e.source();
+    while let Some(c) = cur {
+        let s = c.to_string();
+        if !out.contains(&s) {
+            out.push_str(": ");
+            out.push_str(&s);
+        }
+        cur = c.source();
+    }
+    out
+}
+
+fn needs_browser_ua(url: &str) -> bool {
+    let host = url.split('/').nth(2).unwrap_or("");
+    host.ends_with("minecraft.net")
+}
+
 async fn download_to(http: &reqwest::Client, url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
+    match download_reqwest(http, url, dest, rt).await {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            rt.push(format!("[Rusty Panel] Download problem: {first}"));
+            rt.push("[Rusty Panel] Trying again with curl...");
+            match download_curl(url, dest).await {
+                Ok(()) => Ok(()),
+                Err(second) => Err(format!("{first}. curl also failed: {second}").into()),
+            }
+        }
+    }
+}
+
+async fn download_reqwest(http: &reqwest::Client, url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
     let host = url.split('/').nth(2).unwrap_or(url).to_string();
-    let resp = http.get(url).send().await.map_err(|_| format!("couldn't reach {host}"))?;
-    let resp = resp.error_for_status().map_err(|e| format!("{host} answered with an error ({})", e.status().map(|s| s.to_string()).unwrap_or_default()))?;
+    let mut req = http.get(url);
+    if needs_browser_ua(url) {
+        req = req
+            .header(reqwest::header::USER_AGENT, BROWSER_UA)
+            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9");
+    }
+    let resp = req.send().await.map_err(|e| format!("couldn't reach {host} ({})", error_chain(&e)))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("{host} answered {status} for {url}").into());
+    }
     let total = resp.content_length();
     let tmp = dest.with_extension("part");
     let mut file = tokio::fs::File::create(&tmp).await?;
@@ -137,7 +184,7 @@ async fn download_to(http: &reqwest::Client, url: &str, dest: &Path, rt: &Runtim
     let mut got: u64 = 0;
     let mut last_report = 0u64;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
+        let chunk = chunk.map_err(|e| format!("the download from {host} broke off after {} MB ({})", got / 1_048_576, error_chain(&e)))?;
         got += chunk.len() as u64;
         file.write_all(&chunk).await?;
         if got - last_report > 8 * 1024 * 1024 {
@@ -150,6 +197,28 @@ async fn download_to(http: &reqwest::Client, url: &str, dest: &Path, rt: &Runtim
     }
     file.flush().await?;
     drop(file);
+    if total.map(|t| t != got).unwrap_or(false) || got == 0 {
+        return Err(format!("the download from {host} was incomplete ({got} bytes)").into());
+    }
+    tokio::fs::rename(&tmp, dest).await?;
+    Ok(())
+}
+
+/// Second try with the curl program, which some download sites accept more readily.
+async fn download_curl(url: &str, dest: &Path) -> Result<()> {
+    let tmp = dest.with_extension("part");
+    let out = tokio::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
+        .args(["-fsSL", "--retry", "2", "--connect-timeout", "30", "-A", BROWSER_UA, "-H", "Accept-Language: en-US,en;q=0.9", "-o"])
+        .arg(&tmp)
+        .arg(url)
+        .output()
+        .await
+        .map_err(|e| format!("curl isn't available ({e})"))?;
+    if !out.status.success() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if msg.is_empty() { format!("curl exit code {}", out.status.code().unwrap_or(-1)) } else { msg }.into());
+    }
     tokio::fs::rename(&tmp, dest).await?;
     Ok(())
 }
@@ -190,7 +259,15 @@ pub async fn install_bedrock(http: &reqwest::Client, dir: &Path, port: u16, rt: 
         Some(u) => u,
         None => {
             // Fall back to reading the link from minecraft.net's download page.
-            let page = http.get(BEDROCK_PAGE).header("Accept-Language", "en-US").send().await.map_err(|_| "couldn't reach minecraft.net")?.text().await?;
+            let page = http
+                .get(BEDROCK_PAGE)
+                .header(reqwest::header::USER_AGENT, BROWSER_UA)
+                .header("Accept-Language", "en-US")
+                .send()
+                .await
+                .map_err(|e| format!("couldn't reach minecraft.net ({})", error_chain(&e)))?
+                .text()
+                .await?;
             bedrock_url_from_page(&page).ok_or("couldn't find the Bedrock server download on minecraft.net")?
         }
     };
@@ -203,6 +280,36 @@ pub async fn install_bedrock(http: &reqwest::Client, dir: &Path, port: u16, rt: 
     tokio::task::spawn_blocking(move || extract_bedrock(&zip_path, &d)).await??;
     set_properties(&dir.join("server.properties"), &[("server-port", port.to_string()), ("server-portv6", (port as u32 + 1).min(65535).to_string())])?;
     Ok(version)
+}
+
+/// Install server software from a file the user uploaded: a Bedrock server zip, or a Java server jar.
+pub fn install_uploaded(edition: crate::store::Edition, file: &Path, dir: &Path, port: u16) -> Result<String> {
+    match edition {
+        crate::store::Edition::Bedrock => {
+            let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            {
+                let mut z = zip::ZipArchive::new(std::fs::File::open(file).map_err(|e| e.to_string())?).map_err(|_| "That file isn't a zip")?;
+                let has_server = (0..z.len()).any(|i| z.by_index(i).map(|e| e.name() == "bedrock_server" || e.name() == "bedrock_server.exe").unwrap_or(false));
+                if !has_server {
+                    return Err("That zip has no bedrock_server in it. Download the Ubuntu (Linux) Bedrock server zip from minecraft.net.".into());
+                }
+            }
+            let staged = dir.join("bedrock-download.zip");
+            std::fs::copy(file, &staged)?;
+            extract_bedrock(&staged, dir)?;
+            set_properties(&dir.join("server.properties"), &[("server-port", port.to_string()), ("server-portv6", (port as u32 + 1).min(65535).to_string())])?;
+            Ok(name.trim_start_matches("bedrock-server-").trim_end_matches(".zip").to_string())
+        }
+        crate::store::Edition::Java => {
+            let mut head = [0u8; 2];
+            std::io::Read::read_exact(&mut std::fs::File::open(file)?, &mut head).map_err(|_| "That file is empty")?;
+            if &head != b"PK" {
+                return Err("That isn't a .jar file".into());
+            }
+            std::fs::copy(file, dir.join("server.jar"))?;
+            Ok("custom".into())
+        }
+    }
 }
 
 pub fn extract_bedrock(zip_path: &Path, dir: &Path) -> Result<()> {

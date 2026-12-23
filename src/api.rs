@@ -94,7 +94,7 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
         flavor: flavor.clone(),
         version: if n.version.trim().is_empty() { "latest".into() } else { n.version.trim().to_string() },
         port,
-        memory_mb: n.memory_mb.unwrap_or(2048).clamp(512, 65536),
+        memory_mb: n.memory_mb.unwrap_or_else(|| st.store.read(|d| d.settings.default_memory_mb)).clamp(512, 65536),
         java_args: String::new(),
         auto_start: false,
         created: chrono::Utc::now().timestamp(),
@@ -134,7 +134,11 @@ pub fn start_install(st: &AppState, cfg: ServerConfig, version: String) {
                 });
                 rt.push(format!("[Rusty Panel] Installed version {exact}. Press Start when you're ready."));
             }
-            Err(e) => rt.push(format!("[Rusty Panel] Install failed: {e}")),
+            Err(e) => {
+                rt.push(format!("[Rusty Panel] Install failed: {e}"));
+                let where_ = if cfg.edition == Edition::Bedrock { "the Bedrock server zip (Ubuntu version) from minecraft.net" } else { "a server jar" };
+                rt.push(format!("[Rusty Panel] You can try again in Update Center, or upload {where_} there yourself."));
+            }
         }
         rt.set_status(Status::Stopped);
     });
@@ -262,6 +266,41 @@ pub async fn reinstall(State(st): State<AppState>, user: AuthUser, Path(id): Pat
     let v = if b.version.trim().is_empty() { "latest".to_string() } else { b.version.trim().to_string() };
     start_install(&st, cfg.clone(), v);
     Ok(Json(server_json(&st, &cfg)))
+}
+
+/// Install server software from an uploaded file (a Bedrock server zip or a Java jar).
+pub async fn install_upload(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, mp: axum::extract::Multipart) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let cfg = st.server(&id)?;
+    let rt = st.manager.get(&cfg);
+    // Read the upload first, so the browser gets a clear answer instead of a broken connection.
+    let staging = st.data_dir.join("tmp").join(uuid::Uuid::new_v4().to_string());
+    let saved = crate::files::save_multipart(&staging, mp).await?;
+    if rt.status() != Status::Stopped {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AppError::conflict("Stop the server before installing new server files"));
+    }
+    let file = saved.first().cloned().ok_or_else(|| AppError::bad("Pick a file to upload"))?;
+    rt.set_status(Status::Installing);
+    rt.push(format!("[Rusty Panel] Installing server files from {}...", file.file_name().unwrap_or_default().to_string_lossy()));
+    let dir = st.server_dir(&id);
+    let (edition, port) = (cfg.edition, cfg.port);
+    let result = tokio::task::spawn_blocking(move || install::install_uploaded(edition, &file, &dir, port)).await;
+    let _ = std::fs::remove_dir_all(&staging);
+    rt.set_status(Status::Stopped);
+    let version = result?.map_err(|e| {
+        rt.push(format!("[Rusty Panel] Install failed: {e}"));
+        AppError::bad(e.to_string())
+    })?;
+    if cfg.edition == Edition::Bedrock && !version.is_empty() {
+        st.store.write(|d| {
+            if let Some(s) = d.servers.iter_mut().find(|s| s.id == id) {
+                s.version = version.clone();
+            }
+        })?;
+    }
+    rt.push("[Rusty Panel] Server files installed. Press Start when you're ready.");
+    Ok(Json(server_json(&st, &st.server(&id)?)))
 }
 
 /// Live console: sends the history, then every new line; takes commands typed in the browser.
@@ -418,27 +457,98 @@ pub async fn system(State(st): State<AppState>, _user: AuthUser) -> Json<Value> 
     }))
 }
 
-pub async fn get_settings(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<Settings>> {
+/// Look of the panel; public so the sign-in page can use it too.
+pub async fn appearance(State(st): State<AppState>) -> Json<Value> {
+    let s = st.store.read(|d| d.settings.clone());
+    Json(json!({ "panel_name": s.panel_name, "theme": s.theme, "accent": s.accent }))
+}
+
+fn settings_json(s: &Settings) -> Value {
+    json!({
+        "panel_name": s.panel_name, "theme": s.theme, "accent": s.accent,
+        "default_memory_mb": s.default_memory_mb, "max_backups": s.max_backups,
+        "bedrock_catalog": s.bedrock_catalog,
+        "curseforge_key_set": !s.curseforge_api_key.trim().is_empty() || std::env::var("CURSEFORGE_API_KEY").map(|k| !k.trim().is_empty()).unwrap_or(false),
+        "curseforge_key_from_env": s.curseforge_api_key.trim().is_empty() && std::env::var("CURSEFORGE_API_KEY").map(|k| !k.trim().is_empty()).unwrap_or(false),
+    })
+}
+
+pub async fn get_settings(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
     user.require_admin()?;
-    Ok(Json(st.store.read(|d| d.settings.clone())))
+    Ok(Json(settings_json(&st.store.read(|d| d.settings.clone()))))
 }
 
 #[derive(Deserialize)]
 pub struct SettingsBody {
-    bedrock_catalog: Vec<CatalogEntry>,
+    bedrock_catalog: Option<Vec<CatalogEntry>>,
+    /// A new key; an empty string removes the saved key.
+    curseforge_api_key: Option<String>,
+    panel_name: Option<String>,
+    theme: Option<String>,
+    accent: Option<String>,
+    default_memory_mb: Option<u32>,
+    max_backups: Option<u32>,
 }
 
-pub async fn put_settings(State(st): State<AppState>, user: AuthUser, Json(b): Json<SettingsBody>) -> ApiResult<Json<Settings>> {
+pub async fn put_settings(State(st): State<AppState>, user: AuthUser, Json(b): Json<SettingsBody>) -> ApiResult<Json<Value>> {
     user.require_admin()?;
-    for c in &b.bedrock_catalog {
+    if let Some(k) = &b.curseforge_api_key {
+        if k.len() > 200 || k.chars().any(|c| c.is_control()) {
+            return Err(AppError::bad("That doesn't look like a CurseForge API key"));
+        }
+    }
+    if let Some(n) = &b.panel_name {
+        if n.trim().is_empty() || n.chars().count() > 40 {
+            return Err(AppError::bad("The panel name needs 1 to 40 characters"));
+        }
+    }
+    if let Some(t) = &b.theme {
+        if t != "dark" && t != "light" {
+            return Err(AppError::bad("The theme is dark or light"));
+        }
+    }
+    if let Some(a) = &b.accent {
+        if !(a.len() == 7 && a.starts_with('#') && a[1..].chars().all(|c| c.is_ascii_hexdigit())) {
+            return Err(AppError::bad("Pick the accent colour as #rrggbb"));
+        }
+    }
+    if let Some(m) = b.default_memory_mb {
+        if !(512..=65536).contains(&m) {
+            return Err(AppError::bad("Default memory is 512 to 65536 MB"));
+        }
+    }
+    if b.max_backups.map(|m| m > 1000).unwrap_or(false) {
+        return Err(AppError::bad("Keep at most 1000 backups, or 0 to keep them all"));
+    }
+    for c in b.bedrock_catalog.iter().flatten() {
         let ok = c.repo.split('/').count() == 2 && c.repo.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_./".contains(ch)) && !c.repo.contains("..");
         if !ok || c.name.trim().is_empty() {
             return Err(AppError::bad(format!("'{}' needs a name and a GitHub repo written as owner/repo", c.name)));
         }
     }
     let s = st.store.write(|d| {
-        d.settings.bedrock_catalog = b.bedrock_catalog;
+        if let Some(c) = b.bedrock_catalog {
+            d.settings.bedrock_catalog = c;
+        }
+        if let Some(k) = b.curseforge_api_key {
+            d.settings.curseforge_api_key = k.trim().to_string();
+        }
+        if let Some(n) = b.panel_name {
+            d.settings.panel_name = n.trim().to_string();
+        }
+        if let Some(t) = b.theme {
+            d.settings.theme = t;
+        }
+        if let Some(a) = b.accent {
+            d.settings.accent = a.to_lowercase();
+        }
+        if let Some(m) = b.default_memory_mb {
+            d.settings.default_memory_mb = m;
+        }
+        if let Some(m) = b.max_backups {
+            d.settings.max_backups = m;
+        }
         d.settings.clone()
     })?;
-    Ok(Json(s))
+    Ok(Json(settings_json(&s)))
 }

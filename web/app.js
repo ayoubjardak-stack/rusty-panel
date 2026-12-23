@@ -6,7 +6,32 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const enc = encodeURIComponent;
 
-const state = { me: null, servers: [], timers: [], ws: null };
+const state = { me: null, servers: [], timers: [], ws: null, look: { panel_name: "Rusty Panel", theme: "dark", accent: "#e8743b" } };
+
+// ---------- look (theme, accent, name) ----------
+function lighten(hex, amt = 0.18) {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = (v) => Math.round(v + (255 - v) * amt);
+  const r = ch(n >> 16), g = ch((n >> 8) & 255), b = ch(n & 255);
+  return "#" + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+}
+function applyLook(look) {
+  state.look = { ...state.look, ...look };
+  const root = document.documentElement;
+  root.dataset.theme = state.look.theme === "light" ? "light" : "dark";
+  if (/^#[0-9a-f]{6}$/i.test(state.look.accent)) {
+    root.style.setProperty("--accent", state.look.accent);
+    root.style.setProperty("--accent-2", lighten(state.look.accent));
+  }
+  document.title = state.look.panel_name;
+}
+function brandHtml() {
+  const n = state.look.panel_name || "Rusty Panel";
+  const parts = n.split(" ");
+  const last = parts.length > 1 ? parts.pop() : "";
+  return `<img src="/logo.svg" alt=""><span>${esc(parts.join(" "))}${last ? ` <b>${esc(last)}</b>` : ""}</span>`;
+}
+async function loadLook() { try { applyLook(await api("GET", "/appearance", undefined, { quiet401: true })); } catch {} }
 
 // ---------- helpers ----------
 async function api(method, path, body, opts = {}) {
@@ -120,7 +145,7 @@ async function router() {
   location.hash = "#/";
 }
 window.addEventListener("hashchange", router);
-window.addEventListener("load", router);
+window.addEventListener("load", async () => { await loadLook(); router(); });
 
 // ---------- shell ----------
 async function shell(active, html) {
@@ -130,7 +155,7 @@ async function shell(active, html) {
   $("#app").innerHTML = `
   <div class="layout">
     <aside class="sidebar">
-      <div class="brand"><img src="/logo.svg" alt=""><span>Rusty <b>Panel</b></span></div>
+      <div class="brand">${brandHtml()}</div>
       <nav class="nav">
         <div class="nav-title">Main</div>
         <a href="#/dashboard" class="${active === "dashboard" ? "active" : ""}">&#9638; Dashboard</a>
@@ -157,7 +182,7 @@ async function shell(active, html) {
 // ---------- login and setup ----------
 function authPage(title, sub, button, submit) {
   $("#app").innerHTML = `<div class="center-page"><div class="card auth-card">
-    <div class="brand"><img src="/logo.svg" alt=""><span>Rusty <b>Panel</b></span></div>
+    <div class="brand">${brandHtml()}</div>
     <h2>${esc(title)}</h2><p class="muted">${esc(sub)}</p>
     <form id="f">
       <label><span>Username</span><input name="username" autocomplete="username" required></label>
@@ -178,7 +203,7 @@ async function pageLogin() {
   authPage("Sign in", "Sign in to manage your Minecraft servers.", "Sign in", (f) => api("POST", "/login", { username: f.username, password: f.password }, { quiet401: true }));
 }
 async function pageSetup() {
-  authPage("Welcome to Rusty Panel", "Create the first admin account. You can add more users later.", "Create admin",
+  authPage("Welcome to " + state.look.panel_name, "Create the first admin account. You can add more users later.", "Create admin",
     (f) => api("POST", "/setup", { username: f.username, password: f.password }));
 }
 
@@ -272,6 +297,7 @@ async function createServerModal() {
   };
   f.edition.onchange = loadVersions; f.flavor.onchange = loadVersions;
   loadVersions();
+  api("GET", "/settings").then((st) => { f.memory_mb.value = st.default_memory_mb; }).catch(() => {});
   f.onsubmit = async (e) => {
     e.preventDefault();
     const edition = f.edition.value;
@@ -286,7 +312,7 @@ async function createServerModal() {
 }
 
 // ---------- server page ----------
-const TABS = [["terminal", "Terminal"], ["players", "Players"], ["files", "Files"], ["backups", "Backups"], ["addons", "Add-on store"], ["config", "Config"]];
+const TABS = [["terminal", "Terminal"], ["players", "Players"], ["files", "Files"], ["backups", "Backups"], ["addons", "Add-on store"], ["config", "Config"], ["update", "Update Center"]];
 
 async function pageServer(id, tab = "terminal") {
   const s = await api("GET", "/servers/" + id);
@@ -315,7 +341,7 @@ async function pageServer(id, tab = "terminal") {
   };
   await refresh();
   every(3000, () => refresh().catch(() => {}));
-  const tabs = { terminal: tabTerminal, players: tabPlayers, files: tabFiles, backups: tabBackups, addons: tabAddons, config: tabConfig };
+  const tabs = { terminal: tabTerminal, players: tabPlayers, files: tabFiles, backups: tabBackups, addons: tabAddons, config: tabConfig, update: tabUpdate };
   await (tabs[tab] || tabTerminal)(s);
 }
 
@@ -496,20 +522,38 @@ async function tabBackups(s) {
 
 async function tabAddons(s) {
   const java = s.edition === "java";
+  const { sources } = await api("GET", `/servers/${s.id}/addons/sources`);
   $("#tab").innerHTML = `
     <div class="card"><div class="card-head"><h2>Installed</h2>
-      <label class="btn btn-sm" style="margin:0">Upload ${java ? ".jar / .zip" : ".mcaddon / .mcpack"}<input type="file" id="a-up" multiple hidden accept="${java ? ".jar,.zip" : ".mcaddon,.mcpack,.zip"}"></label></div>
+      <label class="btn btn-sm" style="margin:0">Upload ${java ? ".jar / .zip" : ".mcaddon / .mcpack / .mcworld"}<input type="file" id="a-up" multiple hidden accept="${java ? ".jar,.zip" : ".mcaddon,.mcpack,.mcworld,.zip"}"></label></div>
       <div id="installed"><div class="spinner"></div></div></div>
     <div class="card"><div class="card-head"><h2>Add-on store</h2>
-      <form class="row" id="search" style="flex:1;max-width:560px">
-        <input name="q" placeholder="${java ? "Search plugins, like WorldEdit or EssentialsX" : "Search the Bedrock catalog"}" class="grow" style="width:auto">
-        ${java ? `<select name="kind" style="width:auto"><option value="plugin">Plugins</option><option value="datapack">Data packs</option></select>` : ""}
+      <form class="row" id="search" style="flex:1;max-width:720px">
+        <select name="source" style="width:auto">${sources.map((x) => `<option value="${x.id}">${esc(x.label)}</option>`).join("")}</select>
+        <select name="kind" style="width:auto"></select>
+        <input name="q" placeholder="Search add-ons" class="grow" style="width:auto">
         <button class="btn-primary">Search</button></form></div>
-      ${java
-        ? (s.flavor === "vanilla" ? `<div class="note">Vanilla servers can't run plugins. Data packs work, or switch to a Paper server for plugins.</div>` : `<div class="note small">Plugins come from <a href="https://modrinth.com" target="_blank" rel="noopener">Modrinth</a> and are matched to your server's version.</div>`)
-        : `<div class="note small">Bedrock add-ons come from the panel's catalog (GitHub releases; admins can add more in Panel settings), or upload a file above. Add-ons that need experiments, like Beta APIs, only work in a world that had those experiments turned on when it was made: make the world in Minecraft with them on and upload it in Files.</div>`}
+      <div id="source-note"></div>
       <div class="grid" id="results"></div>
       <div class="row" style="justify-content:center;margin-top:14px" id="more"></div></div>`;
+  const f = $("#search");
+  const notes = {
+    modrinth: s.flavor === "vanilla"
+      ? `<div class="note">Vanilla servers can't run plugins. Data packs work, or switch to a Paper server for plugins.</div>`
+      : `<div class="note small">From <a href="https://modrinth.com" target="_blank" rel="noopener">Modrinth</a>, matched to your server's version.</div>`,
+    catalog: `<div class="note small">Add-ons from GitHub releases. Admins can add more in Panel settings. Add-ons that need experiments, like Beta APIs, only work in a world that had them turned on when it was made: make the world in Minecraft with them on and upload it in Files.</div>`,
+    curseforge: `<div class="note small">From <a href="https://www.curseforge.com/minecraft${java ? "" : "-bedrock"}" target="_blank" rel="noopener">CurseForge</a>${java ? ", matched to your server's version" : ""}. Some authors only allow downloads on the CurseForge site; for those, download the file there and use Upload.</div>`,
+  };
+  const pickSource = () => {
+    const src = sources.find((x) => x.id === f.source.value);
+    f.kind.innerHTML = src.kinds.map((k) => `<option value="${k.id}">${esc(k.label)}</option>`).join("");
+    f.kind.style.display = src.kinds.length > 1 ? "" : "none";
+    f.q.placeholder = src.id === "modrinth" ? "Search plugins, like WorldEdit or EssentialsX" : src.id === "catalog" ? "Search the catalog" : "Search CurseForge";
+    $("#source-note").innerHTML = src.ready ? notes[src.id] || ""
+      : `<div class="note warn">CurseForge needs an API key. ${isAdmin() ? `Add it in <a href="#/settings">Panel settings</a>.` : "Ask an admin to add it in Panel settings."}</div>`;
+    $("#results").innerHTML = ""; $("#more").innerHTML = "";
+    if (src.ready) search();
+  };
   const drawInstalled = async () => {
     const r = await api("GET", `/servers/${s.id}/addons/installed`);
     $("#installed").innerHTML = r.items.length ? `<table><tbody>${r.items.map((i) => `<tr><td><b>${esc(i.name)}</b></td><td class="muted">${esc(i.kind)}${i.version ? " " + esc(Array.isArray(i.version) ? i.version.join(".") : i.version) : ""}</td>
@@ -522,44 +566,76 @@ async function tabAddons(s) {
   };
   let offset = 0;
   const search = async (append = false) => {
-    const f = $("#search");
-    const kind = java ? f.kind.value : "";
+    const source = f.source.value, kind = f.kind.value;
     if (!append) offset = 0;
-    const res = await run(() => api("GET", `/servers/${s.id}/addons/search?q=${enc(f.q.value)}&kind=${kind}&offset=${offset}`));
+    const res = await run(() => api("GET", `/servers/${s.id}/addons/search?source=${source}&q=${enc(f.q.value)}&kind=${kind}&offset=${offset}`));
     if (!res) return;
     const html = res.items.map((i) => `<div class="store-item">
         ${i.icon ? `<img src="${esc(i.icon)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<div class="ph">${esc((i.title || "?")[0])}</div>`}
         <div class="body"><div class="title"><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.title)}</a></div>
-          <div class="muted small">by ${esc(i.author)}${i.downloads ? " &middot; " + i.downloads.toLocaleString() + " downloads" : ""}</div>
+          <div class="muted small">by ${esc(i.author)}${i.downloads ? " &middot; " + Number(i.downloads).toLocaleString() + " downloads" : ""}</div>
           <div class="desc">${esc(i.description)}</div>
-          <div class="foot"><span></span><button class="btn-sm btn-primary" data-inst="${esc(i.id)}" data-kind="${kind}">Install</button></div></div></div>`).join("");
+          <div class="foot"><span class="badge">${esc(sources.find((x) => x.id === source).label)}</span><button class="btn-sm btn-primary" data-inst="${esc(i.id)}">Install</button></div></div></div>`).join("");
     if (append) $("#results").insertAdjacentHTML("beforeend", html); else $("#results").innerHTML = html || `<div class="empty">Nothing found.</div>`;
     offset += res.items.length;
-    $("#more").innerHTML = java && res.total > offset ? `<button id="more-btn">Load more</button>` : "";
+    $("#more").innerHTML = res.total > offset && res.items.length ? `<button id="more-btn">Load more</button>` : "";
     if ($("#more-btn")) $("#more-btn").onclick = () => search(true);
     $$("[data-inst]").forEach((b) => (b.onclick = async () => {
       b.disabled = true; b.textContent = "Installing...";
-      const r = await run(() => api("POST", `/servers/${s.id}/addons/install`, { id: b.dataset.inst, kind: b.dataset.kind }));
-      if (r) { toast("Installed " + r.installed.join(", ") + ". Restart the server to load it."); b.textContent = "Installed"; drawInstalled(); }
+      const r = await run(() => api("POST", `/servers/${s.id}/addons/install`, { id: b.dataset.inst, kind, source: source === "catalog" ? "" : source }));
+      if (r) { toast("Installed " + r.installed.join(", ") + ". " + (r.hint || "Restart the server to load it.")); b.textContent = "Installed"; drawInstalled(); }
       else { b.disabled = false; b.textContent = "Install"; }
     }));
   };
-  $("#search").onsubmit = (e) => { e.preventDefault(); search(); };
+  f.onsubmit = (e) => { e.preventDefault(); search(); };
+  f.source.onchange = pickSource;
+  f.kind.onchange = () => search();
   $("#a-up").onchange = async (e) => {
-    const fd = new FormData(); for (const f of e.target.files) fd.append("file", f, f.name);
+    const fd = new FormData(); for (const x of e.target.files) fd.append("file", x, x.name);
     const r = await run(() => api("POST", `/servers/${s.id}/addons/upload`, fd));
-    if (r) toast("Installed " + r.installed.join(", ") + ". Restart the server to load it.");
+    if (r) toast("Installed " + r.installed.join(", ") + ". " + (r.hint || "Restart the server to load it."));
     e.target.value = ""; drawInstalled();
   };
   drawInstalled().catch((e) => toast(e.message, true));
-  search();
+  pickSource();
+}
+
+async function tabUpdate(s) {
+  const java = s.edition === "java";
+  const canDownload = s.flavor !== "custom";
+  let versions = [];
+  if (s.flavor === "vanilla" || s.flavor === "paper") { try { versions = (await api("GET", "/versions/" + s.flavor)).versions; } catch (e) { toast(e.message, true); } }
+  $("#tab").innerHTML = `
+    <div class="card"><h2>Installed</h2>
+      <div class="kv"><div><span>Edition</span>${esc(s.edition)}</div><div><span>Type</span>${esc(s.flavor)}</div><div><span>Version</span>${esc(s.version)}</div></div></div>
+    ${canDownload ? `<div class="card"><h2>${java ? "Change version" : "Get the newest Bedrock server"}</h2>
+      <p class="muted small">Rusty Panel downloads the server for you. Worlds and settings stay. Stop the server and make a backup first.${java ? " Going back to an older version can break a world." : ""}</p>
+      <div class="row">${versions.length ? `<select id="upd-v" style="width:auto"><option value="latest">Latest</option>${versions.slice(0, 120).map((v) => `<option ${v === s.version ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>` : ""}
+      <button class="btn-yellow" id="upd">${java ? "Install this version" : "Download and install latest"}</button></div></div>` : ""}
+    <div class="card"><h2>Upload server files yourself</h2>
+      <p class="muted small">${java
+        ? "Upload a server .jar (for example Fabric, Forge, Purpur or any jar you trust). It's saved as server.jar."
+        : `If the download doesn't work, get the <b>Ubuntu (Linux)</b> server zip from <a href="https://www.minecraft.net/en-us/download/server/bedrock" target="_blank" rel="noopener">minecraft.net</a> and upload it here. Your worlds, server.properties, allowlist and permissions are kept.`}</p>
+      <label class="btn btn-primary" style="margin:0">Choose ${java ? ".jar" : ".zip"} file<input type="file" id="upd-file" hidden accept="${java ? ".jar" : ".zip"}"></label>
+      <span class="muted small" id="upd-msg"></span></div>`;
+  if ($("#upd")) $("#upd").onclick = async () => {
+    const v = $("#upd-v") ? $("#upd-v").value : "latest";
+    if (!(await confirmBox("Install " + (v === "latest" ? "the latest version" : v) + "?", "The server software is replaced. Worlds and settings stay.", "Install", false))) return;
+    if (await run(() => api("POST", `/servers/${s.id}/reinstall`, { version: v }), "Installing. Watch the Terminal tab.")) location.hash = `#/server/${s.id}/terminal`;
+  };
+  $("#upd-file").onchange = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const fd = new FormData(); fd.append("file", file, file.name);
+    $("#upd-msg").textContent = "Uploading " + file.name + "...";
+    const r = await run(() => api("POST", `/servers/${s.id}/install-upload`, fd), "Server files installed");
+    $("#upd-msg").textContent = "";
+    if (r) pageServer(s.id, "update");
+  };
 }
 
 async function tabConfig(s) {
   const java = s.edition === "java";
   const props = (await api("GET", `/servers/${s.id}/properties`)).properties;
-  let versions = [];
-  if (s.flavor === "vanilla" || s.flavor === "paper") { try { versions = (await api("GET", "/versions/" + s.flavor)).versions; } catch {} }
   $("#tab").innerHTML = `
     <div class="card"><h2>Panel settings</h2>
       <form id="cfg"><div class="form-grid">
@@ -570,10 +646,6 @@ async function tabConfig(s) {
       </div>
       <label class="check"><input type="checkbox" name="auto_start" ${s.auto_start ? "checked" : ""}> <span style="margin:0;color:var(--text)">Start this server when the panel starts</span></label>
       <button class="btn-primary">Save</button> <span class="muted small">Port and memory changes apply at the next start.</span></form></div>
-    ${s.flavor !== "custom" ? `<div class="card"><h2>Update server software</h2>
-      <p class="muted small">Installed: ${esc(s.flavor)} ${esc(s.version)}. Updating keeps your worlds and settings. Make a backup first, and stop the server.</p>
-      <div class="row">${versions.length ? `<select id="upd-v" style="width:auto"><option value="latest">Latest</option>${versions.slice(0, 80).map((v) => `<option ${v === s.version ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>` : `<input id="upd-v" value="latest" style="width:160px">`}
-      <button class="btn-yellow" id="upd">Update</button></div></div>` : ""}
     <div class="card"><div class="card-head"><h2>server.properties</h2><div class="row"><button class="btn-sm" id="p-add">Add setting</button><button class="btn-primary btn-sm" id="p-save">Save</button></div></div>
       ${props.length ? "" : `<div class="muted small">The server writes this file the first time it starts.</div>`}
       <div class="table-wrap"><table><tbody id="props">${props.map(([k, v]) => propRow(k, v)).join("")}</tbody></table></div></div>
@@ -587,11 +659,6 @@ async function tabConfig(s) {
     const body = { name: f.name.value, port: Number(f.port.value), auto_start: f.auto_start.checked };
     if (java) { body.memory_mb = Number(f.memory_mb.value); body.java_args = f.java_args.value; }
     if (await run(() => api("PUT", "/servers/" + s.id, body), "Saved")) pageServer(s.id, "config");
-  };
-  if ($("#upd")) $("#upd").onclick = async () => {
-    const v = $("#upd-v").value;
-    if (!(await confirmBox("Update to " + v + "?", "The server software is replaced. Worlds and settings stay. Going back to an older version can break a world.", "Update", false))) return;
-    if (await run(() => api("POST", `/servers/${s.id}/reinstall`, { version: v }), "Updating. Watch the Terminal tab.")) location.hash = `#/server/${s.id}/terminal`;
   };
   const bindRows = () => $$("[data-prm]").forEach((b) => (b.onclick = () => b.closest("tr").remove()));
   bindRows();
@@ -652,13 +719,65 @@ function userModal(u) {
 }
 
 // ---------- panel settings ----------
+const ACCENTS = [["#e8743b", "Rust"], ["#5b8def", "Blue"], ["#4caf7a", "Green"], ["#9b6cf0", "Purple"], ["#e05561", "Red"], ["#e2b340", "Gold"], ["#2bb5b8", "Teal"], ["#e264a8", "Pink"]];
+
 async function pageSettings() {
   if (!isAdmin()) { location.hash = "#/"; return; }
   const st = await api("GET", "/settings");
-  await shell("settings", `<div class="card"><div class="card-head"><h2>Bedrock add-on catalog</h2><div class="row"><button class="btn-sm" id="c-add">Add add-on</button><button class="btn-primary btn-sm" id="c-save">Save</button></div></div>
-    <p class="muted small">Each entry is a public GitHub repo. Installing it from the store downloads the .mcaddon or .mcpack from the repo's newest release.</p>
-    <table><thead><tr><th>Name</th><th>Description</th><th>GitHub repo (owner/repo)</th><th></th></tr></thead><tbody id="cat">${st.bedrock_catalog.map(catRow).join("")}</tbody></table></div>`);
+  const custom = !ACCENTS.some(([c]) => c === st.accent);
+  await shell("settings", `
+    <div class="card"><h2>Look</h2><form id="look">
+      <div class="form-grid">
+        <label><span>Panel name</span><input name="panel_name" maxlength="40" value="${esc(st.panel_name)}" required></label>
+        <label><span>Theme</span><select name="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+      </div>
+      <span class="muted small">Accent colour</span>
+      <div class="row" id="swatches" style="margin:6px 0 16px">
+        ${ACCENTS.map(([c, n]) => `<button type="button" class="swatch ${c === st.accent ? "on" : ""}" data-c="${c}" title="${n}" style="background:${c}"></button>`).join("")}
+        <label class="swatch-custom" title="Your own colour"><input type="color" id="acc-own" value="${custom ? esc(st.accent) : "#e8743b"}"> Own</label>
+      </div>
+      <button class="btn-primary">Save look</button> <span class="muted small">Everyone who uses the panel sees this look.</span></form></div>
+    <div class="card"><h2>Servers</h2><form id="srv"><div class="form-grid">
+      <label><span>Memory for new Java servers (MB)</span><input name="default_memory_mb" type="number" min="512" max="65536" step="256" value="${st.default_memory_mb}"></label>
+      <label><span>Backups to keep per server (0 keeps all)</span><input name="max_backups" type="number" min="0" max="1000" value="${st.max_backups}"></label>
+      </div><button class="btn-primary">Save</button> <span class="muted small">When a new backup goes over the limit, the oldest one is deleted.</span></form></div>
+    <div class="card"><h2>CurseForge</h2>
+      <p class="muted small">The add-on store uses CurseForge for Java and Bedrock once you add an API key. It's free:
+        sign in at <a href="https://console.curseforge.com/" target="_blank" rel="noopener">console.curseforge.com</a>, open <b>API keys</b> and copy your key.</p>
+      <div class="note ${st.curseforge_key_set ? "" : "warn"} small">${st.curseforge_key_set ? (st.curseforge_key_from_env ? "A key is set with the CURSEFORGE_API_KEY setting in Docker." : "A key is saved. It's never shown again here.") : "No key yet, so CurseForge is off in the store."}</div>
+      <form class="row" id="cf"><input name="key" type="password" autocomplete="off" placeholder="Paste your CurseForge API key" class="grow" style="width:auto">
+        <button class="btn-primary">Save key</button>${st.curseforge_key_set && !st.curseforge_key_from_env ? `<button type="button" class="btn-red" id="cf-rm">Remove key</button>` : ""}</form></div>
+    <div class="card"><div class="card-head"><h2>Bedrock add-on catalog</h2><div class="row"><button class="btn-sm" id="c-add">Add add-on</button><button class="btn-primary btn-sm" id="c-save">Save</button></div></div>
+      <p class="muted small">Each entry is a public GitHub repo. Installing it from the store downloads the .mcaddon or .mcpack from the repo's newest release.</p>
+      <table><thead><tr><th>Name</th><th>Description</th><th>GitHub repo (owner/repo)</th><th></th></tr></thead><tbody id="cat">${st.bedrock_catalog.map(catRow).join("")}</tbody></table></div>`);
   $("#crumb").textContent = "Panel settings";
+  const lf = $("#look");
+  lf.theme.value = st.theme;
+  let accent = st.accent;
+  const preview = () => applyLook({ theme: lf.theme.value, accent });
+  $$(".swatch").forEach((b) => (b.onclick = () => { accent = b.dataset.c; $$(".swatch").forEach((x) => x.classList.toggle("on", x === b)); preview(); }));
+  $("#acc-own").oninput = (e) => { accent = e.target.value; $$(".swatch").forEach((x) => x.classList.remove("on")); preview(); };
+  lf.theme.onchange = preview;
+  lf.onsubmit = async (e) => {
+    e.preventDefault();
+    const r = await run(() => api("PUT", "/settings", { panel_name: lf.panel_name.value, theme: lf.theme.value, accent }), "Look saved");
+    if (r) { applyLook(r); pageSettings(); }
+  };
+  $("#srv").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    await run(() => api("PUT", "/settings", { default_memory_mb: Number(f.default_memory_mb.value), max_backups: Number(f.max_backups.value) }), "Saved");
+  };
+  $("#cf").onsubmit = async (e) => {
+    e.preventDefault();
+    const key = e.target.key.value.trim();
+    if (!key) return toast("Paste the key first", true);
+    if (await run(() => api("PUT", "/settings", { curseforge_api_key: key }), "CurseForge key saved")) pageSettings();
+  };
+  if ($("#cf-rm")) $("#cf-rm").onclick = async () => {
+    if (!(await confirmBox("Remove the CurseForge key?", "CurseForge will be off in the add-on store until you add a key again.", "Remove"))) return;
+    if (await run(() => api("PUT", "/settings", { curseforge_api_key: "" }), "Key removed")) pageSettings();
+  };
   const bind = () => $$("[data-crm]").forEach((b) => (b.onclick = () => b.closest("tr").remove()));
   bind();
   $("#c-add").onclick = () => { $("#cat").insertAdjacentHTML("beforeend", catRow({ name: "", description: "", repo: "" })); bind(); };

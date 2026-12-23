@@ -83,6 +83,26 @@ pub fn unzip_into(zip_path: &Path, dest: &Path) -> crate::store::anyhow_lite::Re
     Ok(())
 }
 
+/// Delete the oldest backups so at most `keep` stay (0 keeps all). Returns what was deleted.
+pub fn prune(dir: &Path, keep: usize) -> std::io::Result<Vec<String>> {
+    if keep == 0 {
+        return Ok(vec![]);
+    }
+    // Names are dates, so sorting by name sorts by age.
+    let mut names: Vec<String> = std::fs::read_dir(dir)?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".zip") && valid_name(n).is_ok())
+        .collect();
+    names.sort();
+    let extra = names.len().saturating_sub(keep);
+    let gone: Vec<String> = names.into_iter().take(extra).collect();
+    for n in &gone {
+        std::fs::remove_file(dir.join(n))?;
+    }
+    Ok(gone)
+}
+
 fn check(st: &AppState, user: &AuthUser, id: &str) -> ApiResult<(crate::store::ServerConfig, PathBuf)> {
     user.require_server(id)?;
     let cfg = st.server(id)?;
@@ -138,6 +158,10 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
     }
     result.map_err(|e| AppError::from(e.to_string()))?;
     rt.push(format!("[Rusty Panel] Backup {name} is done."));
+    let keep = st.store.read(|d| d.settings.max_backups) as usize;
+    for old in prune(&dir, keep)? {
+        rt.push(format!("[Rusty Panel] Deleted old backup {old} (the panel keeps {keep})."));
+    }
     Ok(Json(serde_json::json!({ "name": name })))
 }
 
@@ -209,5 +233,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dest.path().join("server.properties")).unwrap(), "a=b\n");
         assert!(valid_name("2026-12-23_10-00-00.zip").is_ok());
         assert!(valid_name("../x.zip").is_err());
+        for n in ["2026-01-01_00-00-00.zip", "2026-01-02_00-00-00.zip", "2026-01-03_00-00-00.zip"] {
+            std::fs::write(out.path().join(n), b"z").unwrap();
+        }
+        let gone = prune(out.path(), 2).unwrap();
+        assert_eq!(gone, vec!["2026-01-01_00-00-00.zip", "2026-01-02_00-00-00.zip"]);
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 2);
     }
 }

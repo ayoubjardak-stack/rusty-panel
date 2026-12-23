@@ -59,11 +59,49 @@ pub struct CatalogEntry {
 pub struct Settings {
     #[serde(default = "default_catalog")]
     pub bedrock_catalog: Vec<CatalogEntry>,
+    /// Key for api.curseforge.com, from console.curseforge.com. Never sent to the browser.
+    #[serde(default)]
+    pub curseforge_api_key: String,
+    #[serde(default = "default_panel_name")]
+    pub panel_name: String,
+    /// "dark" or "light"
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// Accent colour as #rrggbb
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    /// Memory given to new Java servers
+    #[serde(default = "default_memory")]
+    pub default_memory_mb: u32,
+    /// How many backups to keep per server; older ones are deleted. 0 keeps all.
+    #[serde(default)]
+    pub max_backups: u32,
+}
+
+fn default_panel_name() -> String {
+    "Rusty Panel".into()
+}
+fn default_theme() -> String {
+    "dark".into()
+}
+fn default_accent() -> String {
+    "#e8743b".into()
+}
+fn default_memory() -> u32 {
+    2048
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { bedrock_catalog: default_catalog() }
+        Settings {
+            bedrock_catalog: default_catalog(),
+            curseforge_api_key: String::new(),
+            panel_name: default_panel_name(),
+            theme: default_theme(),
+            accent: default_accent(),
+            default_memory_mb: default_memory(),
+            max_backups: 0,
+        }
     }
 }
 
