@@ -413,7 +413,12 @@ pub async fn reinstall(State(st): State<AppState>, user: AuthUser, Path(id): Pat
     if st.manager.get(&cfg).status() != Status::Stopped {
         return Err(AppError::conflict("Stop the server before updating it"));
     }
-    let v = if b.version.trim().is_empty() { "latest".to_string() } else { b.version.trim().to_string() };
+    let mut v = if b.version.trim().is_empty() { "latest".to_string() } else { b.version.trim().to_string() };
+    // A Java + Bedrock server whose world is newer than what Geyser works with keeps its version:
+    // Minecraft can't open a world in an older version. The update then gets the newest plugins.
+    if cfg.flavor == "crossplay" && v == "latest" && !cfg.version.is_empty() && !crate::update::within(&cfg.version, &crate::update::crossplay_max(&st.http).await) {
+        v = cfg.version.clone();
+    }
     start_install(&st, cfg.clone(), v);
     Ok(Json(server_json(&st, &cfg)))
 }

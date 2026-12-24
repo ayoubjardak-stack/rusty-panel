@@ -121,7 +121,7 @@ Settings come from environment variables:
 | Forge, NeoForge | Mods and data packs | |
 | Vanilla | Data packs | |
 | Velocity | Proxy plugins | Players join the proxy, which sends them to your other servers. |
-| Java + Bedrock | Plugins and data packs | Paper with Geyser, Floodgate, ViaVersion and ViaBackwards. Bedrock players join on the server's Bedrock port (UDP), Java players on its Java port. Geyser writes its settings on the first start, so restart the server once after that; Rusty Panel then sets the Bedrock port and Floodgate for you. |
+| Java + Bedrock | Plugins and data packs | Paper with Geyser, Floodgate, ViaVersion and ViaBackwards. Bedrock players join on the server's Bedrock port (UDP), Java players on its Java port. Geyser writes its settings on the first start, so restart the server once after that; Rusty Panel then sets the Bedrock port and Floodgate for you. Geyser needs an update for each new Minecraft version, so this type uses the newest Paper version Geyser works with (26.3 for now); Java players on newer versions still join through ViaVersion. |
 | Pumpkin | None from the store | Written in Rust and still early: many game features are missing. Java and Bedrock players can both join: it gets a Java port and a Bedrock port. Pick the latest release or the nightly build. |
 
 ## Java
@@ -157,11 +157,13 @@ The web pages are plain HTML, CSS and JavaScript in `web/`, built into the binar
 
 GitHub Actions in this repo only run when started by hand (workflow_dispatch).
 
+The panel and its servers run as the `rusty` user inside the container, not root. Files that an older version made as root are handed over on the first start. Set `RUSTY_RUN_AS_ROOT=yes` to keep running as root.
+
 ## Releasing a new version
 
 1. Change `version` in `Cargo.toml`, run the tests, commit and push.
 2. Build and push the Docker image: `docker build -t ayoubmcraft/rustypanel:latest .` then `docker push ayoubmcraft/rustypanel:latest`.
-3. Change `version` in `public/rusty-panel/version.json` on the ayoubcraft website, so panels show the update.
+3. Change `version` in `public/rusty-panel/version.json` on the ayoubcraft website, so panels show the update. When Geyser works with a newer Minecraft version, change `crossplay_max` there too (for example to `"26.4"`), and new Java + Bedrock servers use it without a new release.
 
 ## License
 

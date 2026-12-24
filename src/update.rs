@@ -52,7 +52,50 @@ async fn fetch(http: &reqwest::Client) -> Result<Value, String> {
     let version = v["version"].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() < 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
     let Some(version) = version else { return Err("the version file has no version in it".into()) };
     let short = |k: &str, max: usize| v[k].as_str().map(|s| s.chars().take(max).collect::<String>()).unwrap_or_default();
-    Ok(json!({ "version": version, "date": short("date", 20), "notes": short("notes", 400) }))
+    let max = short("crossplay_max", 20);
+    let max = if max.chars().all(|c| c.is_ascii_digit() || c == '.') { max } else { String::new() };
+    Ok(json!({ "version": version, "date": short("date", 20), "notes": short("notes", 400), "crossplay_max": max }))
+}
+
+/// The newest Minecraft version that Geyser works with. Geyser needs an update for each new
+/// Minecraft version, so "Java + Bedrock" servers stay on this one until Geyser catches up.
+/// RUSTY_CROSSPLAY_MAX wins, then "crossplay_max" in the version file, then the built-in one.
+pub const CROSSPLAY_MAX: &str = "26.3";
+
+pub fn crossplay_max_cached() -> String {
+    if let Ok(v) = std::env::var("RUSTY_CROSSPLAY_MAX") {
+        if !v.trim().is_empty() {
+            return v.trim().to_string();
+        }
+    }
+    let last = LAST.lock().unwrap();
+    last.as_ref()
+        .and_then(|c| c.result.as_ref().ok())
+        .and_then(|v| v["crossplay_max"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| CROSSPLAY_MAX.to_string())
+}
+
+/// Same, but reads the version file first if it hasn't been read yet.
+pub async fn crossplay_max(http: &reqwest::Client) -> String {
+    let need = enabled() && std::env::var("RUSTY_CROSSPLAY_MAX").is_err() && LAST.lock().unwrap().is_none();
+    if need {
+        let result = fetch(http).await;
+        *LAST.lock().unwrap() = Some(Checked { at: Instant::now(), when: chrono_now(), result });
+    }
+    crossplay_max_cached()
+}
+
+/// True when `version` is at or below `max`, where "26.3" allows 26.3, 26.3.1, 26.3.2 and older.
+pub fn within(version: &str, max: &str) -> bool {
+    let num = |s: &str| -> Vec<u32> { s.trim().split(['.', '-']).map_while(|x| x.parse().ok()).collect() };
+    let (v, m) = (num(version), num(max));
+    if v.is_empty() || m.is_empty() {
+        return true;
+    }
+    let head: Vec<u32> = v.iter().take(m.len()).cloned().collect();
+    head <= m
 }
 
 #[derive(Deserialize)]
@@ -110,5 +153,15 @@ mod tests {
         assert!(!is_newer("0.6.3", "0.6.3"));
         assert!(!is_newer("0.6.2", "0.6.3"));
         assert!(!is_newer("", "0.6.3"));
+    }
+
+    #[test]
+    fn crossplay_cap() {
+        assert!(within("26.3", "26.3"));
+        assert!(within("26.3.2", "26.3"));
+        assert!(within("1.21.4", "26.3"));
+        assert!(!within("26.4", "26.3"));
+        assert!(!within("26.4.1", "26.3"));
+        assert!(within("26.4.1", "26.4"));
     }
 }

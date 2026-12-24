@@ -22,6 +22,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl tini unzip \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /rusty-panel /usr/local/bin/rusty-panel
+# The panel and its servers run as this user, not root (see docker-entrypoint.sh).
+RUN useradd --uid 1001 --user-group --home-dir /data --no-create-home --shell /usr/sbin/nologin rusty
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 ENV RUSTY_DATA=/data \
     RUSTY_PORT=8000
 VOLUME /data
@@ -29,4 +32,4 @@ WORKDIR /data
 # Panel, Java servers (TCP), Bedrock servers (UDP, and TCP for newer ones), web maps
 EXPOSE 8000 25500-25600 19132-19232/udp 19132-19232 8100-8150
 HEALTHCHECK --interval=30s --timeout=5s CMD curl -fsk https://localhost:8000/healthz || curl -fs http://localhost:8000/healthz || exit 1
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/rusty-panel"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]

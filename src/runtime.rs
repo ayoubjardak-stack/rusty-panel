@@ -419,6 +419,12 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
                 }
             }
             set_properties(&props, &pairs).map_err(|e| e.to_string())?;
+            if cfg.flavor == "crossplay" && !cfg.version.is_empty() {
+                let max = crate::update::crossplay_max_cached();
+                if !crate::update::within(&cfg.version, &max) {
+                    rt.push(format!("[Rusty Panel] Geyser doesn't work with Minecraft {} yet (it works up to {max}), so Bedrock players can't join this server for now. Java players can. When Geyser is updated, open Update Center and press Update to get the new Geyser. Or make a new Java + Bedrock server, which uses Minecraft {max}.", cfg.version));
+                }
+            }
             if cfg.flavor == "crossplay" && cfg.bedrock_port > 0 {
                 if dir.join("plugins/Geyser-Spigot/config.yml").exists() {
                     crate::flavors::set_geyser_config(dir, cfg.bedrock_port).map_err(|e| e.to_string())?;

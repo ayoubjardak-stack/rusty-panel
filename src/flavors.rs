@@ -36,7 +36,7 @@ pub struct Flavor {
 
 pub const JAVA: &[Flavor] = &[
     Flavor { id: "paper", label: "Paper", group: "Plugins", addons: Addons::Plugins, note: "Fast and the most used. Runs Bukkit, Spigot and Paper plugins." },
-    Flavor { id: "crossplay", label: "Java + Bedrock (Paper with Geyser)", group: "Java + Bedrock", addons: Addons::Plugins, note: "A Paper server that Bedrock players can join too. Rusty Panel adds Geyser, Floodgate, ViaVersion and ViaBackwards, and opens a Java port and a Bedrock port." },
+    Flavor { id: "crossplay", label: "Java + Bedrock (Paper with Geyser)", group: "Java + Bedrock", addons: Addons::Plugins, note: "A Paper server that Bedrock players can join too. Rusty Panel adds Geyser, Floodgate, ViaVersion and ViaBackwards, and opens a Java port and a Bedrock port. It uses the newest Minecraft version Geyser works with, which can be a little behind the newest Paper; Java players on newer versions still join through ViaVersion." },
     Flavor { id: "purpur", label: "Purpur", group: "Plugins", addons: Addons::Plugins, note: "Paper with many extra settings. Runs Paper plugins." },
     Flavor { id: "leaf", label: "Leaf", group: "Plugins", addons: Addons::Plugins, note: "A Paper fork tuned for speed. Runs Paper plugins." },
     Flavor { id: "folia", label: "Folia", group: "Plugins", addons: Addons::Plugins, note: "Paper with multi-core regions, for big servers. Only plugins made for Folia work." },

@@ -35,9 +35,15 @@ pub async fn versions(http: &reqwest::Client, flavor: &str) -> Result<Vec<String
             let v = get_json(http, MOJANG_MANIFEST).await?;
             Ok(parse_mojang_releases(&v))
         }
-        "paper" | "crossplay" => {
+        "paper" => {
             let v = get_json(http, &paper_api()).await?;
             Ok(parse_paper_versions(&v))
+        }
+        // Only the versions Geyser works with.
+        "crossplay" => {
+            let v = get_json(http, &paper_api()).await?;
+            let max = crate::update::crossplay_max(http).await;
+            Ok(parse_paper_versions(&v).into_iter().filter(|x| crate::update::within(x, &max)).collect())
         }
         "bedrock" => Ok(vec!["latest".into()]),
         other => crate::flavors::versions(http, other).await,
@@ -293,6 +299,15 @@ async fn download_curl(url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
 pub async fn install_java(http: &reqwest::Client, flavor: &str, version: &str, dir: &Path, port: u16, rt: &Runtime) -> Result<String> {
     let exact = if flavor == "vanilla" || flavor == "paper" || flavor == "crossplay" {
         let jar_flavor = if flavor == "crossplay" { "paper" } else { flavor };
+        let version = if flavor == "crossplay" && (version == "latest" || version.is_empty()) {
+            let max = crate::update::crossplay_max(http).await;
+            let pick = versions(http, "crossplay").await?.into_iter().next().ok_or_else(|| format!("Paper has no version that Geyser works with (Minecraft {max} or older)"))?;
+            rt.push(format!("[Rusty Panel] Geyser works with Minecraft {max} and older for now, so this server uses Paper {pick}. Java players on newer versions can still join, thanks to ViaVersion."));
+            pick
+        } else {
+            version.to_string()
+        };
+        let version = version.as_str();
         let (url, exact) = java_jar_url(http, jar_flavor, version).await?;
         rt.push(format!("[Rusty Panel] Downloading {jar_flavor} {exact}..."));
         download_file(http, &url, &dir.join("server.jar"), rt).await?;

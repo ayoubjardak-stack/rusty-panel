@@ -779,7 +779,13 @@ async function tabUpdate(s) {
       <span class="muted small" id="upd-msg"></span></div>`;
   if ($("#upd")) $("#upd").onclick = async () => {
     const v = $("#upd-v") ? $("#upd-v").value : "latest";
-    if (!(await confirmBox("Install " + (v === "latest" ? "the latest version" : v) + "?", "The server software is replaced. Worlds and settings stay.", "Install", false))) return;
+    const num = (x) => String(x).split(".").map((n) => parseInt(n, 10) || 0);
+    const older = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
+    const down = java && v !== "latest" && s.version && older(v, s.version);
+    const crossNote = s.flavor === "crossplay" && v === "latest" ? " Rusty Panel also gets the newest Geyser, Floodgate, ViaVersion and ViaBackwards." : "";
+    if (!(await confirmBox("Install " + (v === "latest" ? "the latest version" : v) + "?", down
+      ? `${v} is older than ${s.version}. Minecraft can't open a world made in a newer version, so the world may not load or may break. Back it up first, or make a new server.`
+      : "The server software is replaced. Worlds and settings stay." + crossNote, "Install", down))) return;
     if (await run(() => api("POST", `/servers/${s.id}/reinstall`, { version: v }), "Installing. Watch the Terminal tab.")) location.hash = `#/server/${s.id}/terminal`;
   };
   $("#upd-file").onchange = async (e) => {
