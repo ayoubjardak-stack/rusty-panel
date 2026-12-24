@@ -221,7 +221,7 @@ fn busy_router() -> Router {
         ([(header::CACHE_CONTROL, "no-store")], axum::response::Html(html))
     };
     Router::new()
-        .route("/healthz", get(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, "copying") }))
+        .route("/healthz", get(|| async { "ok, copying servers" }))
         .route("/api/{*rest}", axum::routing::any(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({ "error": "Rusty Panel is copying your servers. Try again in a minute." }))) }))
         .fallback(page)
 }
