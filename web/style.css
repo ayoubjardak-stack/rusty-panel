@@ -290,3 +290,7 @@ td.actions .btn-yellow:hover { background: var(--yellow); color: #222; }
 .about-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; }
 .about-grid .big { font-size: 22px; margin-top: 2px; }
 #about pre { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); overflow-x: auto; }
+
+/* Coloured initials for add-ons with no picture (0.6.5) */
+.store-item .ph, .addon-icon.ph { background: linear-gradient(135deg, hsl(var(--ph-h, 20) 55% 42%), hsl(calc(var(--ph-h, 20) + 40) 60% 30%)); color: #fff; font-size: 17px; letter-spacing: .5px; text-shadow: 0 1px 2px rgba(0,0,0,.35); }
+.note { overflow-wrap: anywhere; }

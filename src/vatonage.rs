@@ -89,7 +89,7 @@ pub async fn search(http: &reqwest::Client, q: &str, offset: u32) -> ApiResult<V
     let hits: Vec<Value> = slugs
         .iter()
         .filter(|s| words.iter().all(|w| s.to_lowercase().replace('-', " ").contains(w.as_str())))
-        .map(|s| json!({ "id": s, "title": title_from_slug(s), "description": "Opens on Vatonage. Download it there, then use Upload in Installed.", "author": "Vatonage", "icon": null, "downloads": 0, "source": "vatonage", "url": format!("{base}/mods/{s}"), "external": true }))
+        .map(|s| json!({ "id": s, "title": title_from_slug(s), "description": "Download it on Vatonage, then upload it here.", "author": "Vatonage", "icon": null, "downloads": 0, "source": "vatonage", "url": format!("{base}/mods/{s}"), "external": true }))
         .collect();
     let total = hits.len();
     let page: Vec<Value> = hits.into_iter().skip(offset as usize).take(30).collect();

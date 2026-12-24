@@ -187,6 +187,15 @@ async function shell(active, html) {
   $("#logout").onclick = async () => { await run(() => api("POST", "/logout")); state.me = null; location.hash = "#/login"; };
 }
 
+// A coloured tile with an add-on's initials, for add-ons with no picture.
+function phIcon(name, cls) {
+  const n = String(name || "?").replace(/[^\p{L}\p{N} ]/gu, " ").trim() || "?";
+  const words = n.split(/\s+/).filter((w) => !/^(the|of|and|add|on|addon|for|a)$/i.test(w));
+  const letters = ((words[0] || n)[0] + (words[1] ? words[1][0] : "")).toUpperCase();
+  let h = 0; for (const c of n) h = (h * 31 + c.codePointAt(0)) >>> 0;
+  return `<div class="${cls}" style="--ph-h:${h % 360}">${esc(letters)}</div>`;
+}
+
 // ---------- version and copyright ----------
 async function loadVersion(refresh) {
   if (state.version && !refresh) return state.version;
@@ -670,7 +679,7 @@ async function tabAddons(s) {
   };
   $$(".subtabs button").forEach((b) => (b.onclick = () => showView(b.dataset.view)));
   const notes = {
-    vatonage: `<div class="note small">From <a href="https://vatonage.com" target="_blank" rel="noopener">Vatonage</a>. Vatonage has no way for panels to download, and its downloads go through its own page, so <b>Open</b> takes you there. Download the add-on, then come back and use <b>Upload</b> in the Installed tab. Some entries are paid Marketplace packs.</div>`,
+    vatonage: `<div class="note small">From <a href="https://vatonage.com" target="_blank" rel="noopener">Vatonage</a>. <b>Open</b> takes you to its page: download the add-on there, then use <b>Upload</b> in Installed. Some are paid Marketplace packs.</div>`,
     modrinth: s.flavor === "vanilla"
       ? `<div class="note">Vanilla servers can't run plugins. Data packs work, or switch to a Paper server for plugins.</div>`
       : `<div class="note small">From <a href="https://modrinth.com" target="_blank" rel="noopener">Modrinth</a>, matched to your server's version.</div>`,
@@ -696,7 +705,7 @@ async function tabAddons(s) {
         <button class="btn-sm btn-red" id="rm-sel" disabled>Remove selected</button></div>
       <div class="addon-list">${r.items.map((i) => `<label class="addon-row">
         <input type="checkbox" class="sel" value="${esc(i.id)}" data-name="${esc(i.name)}">
-        ${i.icon ? `<img class="addon-icon" src="/api/servers/${s.id}/addons/icon/${enc(i.icon)}" alt="" data-letter="${esc((i.name || "?")[0].toUpperCase())}">` : `<div class="addon-icon ph">${esc((i.name || "?")[0].toUpperCase())}</div>`}
+        ${i.icon ? `<img class="addon-icon" src="/api/servers/${s.id}/addons/icon/${enc(i.icon)}" alt="" data-letter="${esc((i.name || "?")[0].toUpperCase())}">` : phIcon(i.name, "addon-icon ph")}
         <div class="addon-main"><div class="addon-name">${esc(i.name)}</div>
           ${i.description ? `<div class="addon-desc">${esc(i.description)}</div>` : i.file ? `<div class="addon-desc mono">${esc(i.file)}</div>` : ""}
           <div class="addon-tags">${(i.parts || []).map((p) => `<span class="tag">${esc(p)}</span>`).join("")}${i.version ? `<span class="tag muted-tag">v${esc(i.version)}</span>` : ""}${i.size ? `<span class="tag muted-tag">${fmtBytes(i.size)}</span>` : ""}</div></div>
@@ -729,7 +738,7 @@ async function tabAddons(s) {
     const res = await run(() => api("GET", `/servers/${s.id}/addons/search?source=${source}&q=${enc(f.q.value)}&kind=${kind}&offset=${offset}`));
     if (!res) return;
     const html = res.items.map((i) => `<div class="store-item">
-        ${i.icon ? `<img src="${esc(i.icon)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<div class="ph">${esc((i.title || "?")[0])}</div>`}
+        ${i.icon ? `<img src="${esc(i.icon)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : phIcon(i.title, "ph")}
         <div class="body"><div class="title"><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.title)}</a></div>
           <div class="muted small">by ${esc(i.author)}${i.downloads ? " &middot; " + Number(i.downloads).toLocaleString() + " downloads" : ""}</div>
           <div class="desc">${esc(i.description)}</div>
