@@ -25,6 +25,8 @@ COPY --from=build /rusty-panel /usr/local/bin/rusty-panel
 # The panel and its servers run as this user, not root (see docker-entrypoint.sh).
 RUN useradd --uid 1001 --user-group --home-dir /data --no-create-home --shell /usr/sbin/nologin rusty
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+# A copy checked out on Windows can have Windows line endings, which Linux can't run.
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && chmod 755 /usr/local/bin/docker-entrypoint.sh
 ENV RUSTY_DATA=/data \
     RUSTY_PORT=8000
 VOLUME /data

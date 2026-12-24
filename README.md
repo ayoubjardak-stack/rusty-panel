@@ -53,6 +53,19 @@ curl -fsSL https://ayoubcraft.vercel.app/install.sh | sh
 
 It makes a `rusty-panel` folder in your home folder with a `docker-compose.yml` and a `.env` file, downloads the Rusty Panel image from Docker Hub and starts it on https://localhost:8000. Run the same line again to update. To change the ports, put them in front of `sh`, like `curl -fsSL https://ayoubcraft.vercel.app/install.sh | PANEL_PORT=8080 sh`, or edit `.env` afterwards. The script is [install.sh](install.sh) in this repo.
 
+### CasaOS
+
+The install line works on CasaOS too: open its terminal (or SSH into the box) and run it there. If you add Rusty Panel in CasaOS as a custom app instead, check its port rows afterwards, because CasaOS can turn a range into a single container port. Each range must be the same on both sides:
+
+| Host | Container | Protocol |
+| --- | --- | --- |
+| 8000 | 8000 | TCP |
+| 25500-25600 | 25500-25600 | TCP |
+| 19132-19232 | 19132-19232 | UDP |
+| 19132-19232 | 19132-19232 | TCP |
+
+Set the Web UI to `https://` and port 8000. In Minecraft, join with the CasaOS box's address, like `192.168.1.119:25565`, not `localhost`.
+
 On Windows, use Docker Desktop and the steps below.
 
 ## Run it with Docker (Windows, Mac or Linux)
