@@ -169,7 +169,7 @@ async function shell(active, html) {
           ${isAdmin() ? `<a href="#" id="nav-create">&#10133; Create new server</a><a href="#" id="nav-import">&#128229; Import a server</a>` : ""}
           ${serverLinks || `<div class="muted small" style="padding:4px 22px">No servers yet</div>`}</div>
       </nav>
-      <div class="sidebar-foot">Rusty Panel <span id="panel-version"></span></div>
+      <div class="sidebar-foot" id="side-foot">${footHtml()}</div>
     </aside>
     <div class="main">
       <header class="topbar">
@@ -183,7 +183,38 @@ async function shell(active, html) {
   </div>`;
   if ($("#nav-create")) $("#nav-create").onclick = (e) => { e.preventDefault(); createServerModal(); };
   if ($("#nav-import")) $("#nav-import").onclick = (e) => { e.preventDefault(); importModal(); };
+  loadVersion().then(() => { if ($("#side-foot")) $("#side-foot").innerHTML = footHtml(); });
   $("#logout").onclick = async () => { await run(() => api("POST", "/logout")); state.me = null; location.hash = "#/login"; };
+}
+
+// ---------- version and copyright ----------
+async function loadVersion(refresh) {
+  if (state.version && !refresh) return state.version;
+  try { state.version = await api("GET", "/version" + (refresh ? "?refresh=true" : "")); } catch { /* signed out or offline */ }
+  return state.version;
+}
+function footHtml() {
+  const v = state.version;
+  if (!v) return `Rusty Panel`;
+  const update = v.update_available ? `<a class="update-pill" href="#/settings" title="See what's new and how to update">Update to ${esc(v.latest)}</a>` : "";
+  return `<div>Rusty Panel <span class="mono">v${esc(v.current)}</span></div>${update}<div class="copy">${esc(v.copyright)}</div>`;
+}
+function aboutCard(v) {
+  const when = v.checked_at ? new Date(Number(v.checked_at) * 1000).toLocaleString() : "";
+  const status = !v.checking ? `<span class="muted">Update checks are off (RUSTY_UPDATE_CHECK=off).</span>`
+    : v.error ? `<span class="muted">Couldn't check for a newer version: ${esc(v.error)}.</span>`
+    : v.update_available ? `<span class="tag">New</span> Rusty Panel <b>${esc(v.latest)}</b> is out${v.latest_date ? `, from ${esc(v.latest_date)}` : ""}.`
+    : `You have the newest version.`;
+  return `<div class="card" id="about"><div class="card-head"><h2>About Rusty Panel</h2><button class="btn-sm" id="check-update">Check now</button></div>
+    <div class="about-grid">
+      <div><span class="muted small">This version</span><div class="big mono">${esc(v.current)}</div></div>
+      <div><span class="muted small">Newest version</span><div class="big mono">${esc(v.latest || "?")}</div></div>
+      <div><span class="muted small">Last checked</span><div>${esc(when || "Not yet")}</div></div>
+    </div>
+    <p style="margin:14px 0 6px">${status}</p>
+    ${v.notes ? `<p class="muted small" style="margin:0 0 10px">${esc(v.notes)}</p>` : ""}
+    ${v.update_available ? `<div class="note small">To update, run the install line again on the computer that runs Rusty Panel:<pre class="mono">curl -fsSL https://ayoubcraft.vercel.app/install.sh | sh</pre>If you built it from the code with Docker Compose, run <span class="mono">git pull</span> and then <span class="mono">docker compose up -d --build</span> in its folder.</div>` : ""}
+    <p class="muted small" style="margin:12px 0 0">${esc(v.copyright)}. Free and open source under the ${esc(v.license)} license.</p></div>`;
 }
 
 // ---------- login and setup ----------
@@ -242,7 +273,6 @@ async function pageDashboard() {
     const [sys, servers] = await Promise.all([api("GET", "/system"), api("GET", "/servers")]);
     state.servers = servers;
     servers.forEach(syncNavDot);
-    $("#panel-version").textContent = "v" + sys.version;
     const memPct = sys.memory_total ? (sys.memory_used / sys.memory_total) * 100 : 0;
     $("#host-stats").innerHTML = `
       <div class="stat"><div class="label">Host CPU</div><div class="value">${sys.cpu.toFixed(0)}%</div><div class="bar"><div style="width:${Math.min(100, sys.cpu)}%"></div></div></div>
@@ -1082,6 +1112,9 @@ async function pageSettings() {
     <div class="card"><div class="card-head"><h2>Bedrock add-on catalog</h2><div class="row"><button class="btn-sm" id="c-add">Add add-on</button><button class="btn-primary btn-sm" id="c-save">Save</button></div></div>
       <p class="muted small">Each entry is a public GitHub repo. Installing it from the store downloads the .mcaddon or .mcpack from the repo's newest release.</p>
       <table><thead><tr><th>Name</th><th>Description</th><th>GitHub repo (owner/repo)</th><th></th></tr></thead><tbody id="cat">${st.bedrock_catalog.map(catRow).join("")}</tbody></table></div>`);
+  const drawAbout = (v) => { const old = $("#about"); const html = v ? aboutCard(v) : ""; if (old) old.outerHTML = html; else $(".content").insertAdjacentHTML("beforeend", html);
+    if ($("#check-update")) $("#check-update").onclick = async () => { $("#check-update").disabled = true; drawAbout(await loadVersion(true)); if ($("#side-foot")) $("#side-foot").innerHTML = footHtml(); }; };
+  loadVersion().then(drawAbout);
   $("#crumb").textContent = "Panel settings";
   drawWebhooks();
   $("#wh-new").onclick = () => webhookModal(null);

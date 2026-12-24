@@ -40,6 +40,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **Backup options**: leave folders or file types out of backups, turn compression off for speed, and back up before every update.
 - **HTTPS** like Crafty: a self-signed certificate out of the box, or your own one from Panel settings.
 - **Panel settings**: panel name, dark or light theme, accent colour, memory for new servers, how many backups to keep, the CurseForge key or proxy, and the Bedrock catalog.
+- **Version and updates**: the sidebar shows the version you run and an "Update to ..." link when a newer one is out. **Panel settings > About** shows both versions, a **Check now** button and how to update. The newest version is read from `https://ayoubcraft.vercel.app/rusty-panel/version.json` (set `RUSTY_UPDATE_URL` to use another file, or `RUSTY_UPDATE_CHECK=off` to never check).
 - **Users and logins**: admin and user roles, per-server access for users, password changes. Passwords are stored with Argon2.
 
 ## Install with one line (Linux and macOS)
@@ -156,6 +157,12 @@ The web pages are plain HTML, CSS and JavaScript in `web/`, built into the binar
 
 GitHub Actions in this repo only run when started by hand (workflow_dispatch).
 
+## Releasing a new version
+
+1. Change `version` in `Cargo.toml`, run the tests, commit and push.
+2. Build and push the Docker image: `docker build -t ayoubmcraft/rustypanel:latest .` then `docker push ayoubmcraft/rustypanel:latest`.
+3. Change `version` in `public/rusty-panel/version.json` on the ayoubcraft website, so panels show the update.
+
 ## License
 
-MIT
+MIT, © 2026 Ayoub Jardak. See [LICENSE](LICENSE).

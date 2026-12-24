@@ -15,6 +15,7 @@ mod java;
 mod runtime;
 mod store;
 mod tls;
+mod update;
 mod vatonage;
 
 use axum::extract::DefaultBodyLimit;
@@ -110,6 +111,7 @@ pub fn router(state: AppState) -> Router {
         .route("/users", get(auth::list_users).post(auth::create_user))
         .route("/users/{id}", put(auth::update_user).delete(auth::delete_user))
         .route("/system", get(api::system))
+        .route("/version", get(update::version))
         .route("/settings", get(api::get_settings).put(api::put_settings))
         .route("/https", get(api::get_https).post(api::put_https))
         .route("/me/2fa/start", post(auth::twofa_start))
