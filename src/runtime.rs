@@ -390,6 +390,9 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
     match (cfg.edition, cfg.flavor.as_str()) {
         (Edition::Java, "pumpkin") => {
             crate::flavors::set_toml_address(&dir.join("pumpkin.toml"), "networking.java", "address", cfg.port).map_err(|e| e.to_string())?;
+            if cfg.bedrock_port > 0 {
+                crate::flavors::set_pumpkin_bedrock(&dir.join("pumpkin.toml"), cfg.bedrock_port).map_err(|e| e.to_string())?;
+            }
         }
         (Edition::Java, "velocity") => {
             // Velocity writes velocity.toml on its first start; after that the panel keeps its port.
@@ -416,6 +419,13 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
                 }
             }
             set_properties(&props, &pairs).map_err(|e| e.to_string())?;
+            if cfg.flavor == "crossplay" && cfg.bedrock_port > 0 {
+                if dir.join("plugins/Geyser-Spigot/config.yml").exists() {
+                    crate::flavors::set_geyser_config(dir, cfg.bedrock_port).map_err(|e| e.to_string())?;
+                } else {
+                    rt.push(format!("[Rusty Panel] Geyser makes its settings on this first start. Restart the server once when it's up, so Bedrock players can join on port {} without a Java account.", cfg.bedrock_port));
+                }
+            }
         }
     }
 

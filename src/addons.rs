@@ -263,6 +263,7 @@ fn install_from_zip(server_dir: &Path, bytes: &[u8], out: &mut Vec<InstalledPack
             zip.by_name(n)?.read_to_end(&mut buf)?;
             std::fs::write(dest, buf)?;
         }
+        let name = readable(&base, &name);
         out.push(InstalledPack { uuid, version, name, behavior, folder });
     }
     Ok(())
@@ -271,6 +272,203 @@ fn install_from_zip(server_dir: &Path, bytes: &[u8], out: &mut Vec<InstalledPack
 pub fn world_dir(server_dir: &Path) -> PathBuf {
     let level = property(&server_dir.join("server.properties"), "level-name").unwrap_or_else(|| "Bedrock level".into());
     server_dir.join("worlds").join(level)
+}
+
+/// Drop Minecraft colour and format codes like "§b" from a name shown to people.
+pub fn strip_codes(s: &str) -> String {
+    let mut out = String::new();
+    let mut skip = false;
+    for c in s.chars() {
+        if skip {
+            skip = false;
+        } else if c == '§' {
+            skip = true;
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A text from the pack's language file, for names like "pack.name".
+fn lang_text(pack_dir: &Path, key: &str) -> Option<String> {
+    let texts = pack_dir.join("texts");
+    let mut files = vec![texts.join("en_US.lang"), texts.join("en_GB.lang")];
+    if let Ok(rd) = std::fs::read_dir(&texts) {
+        files.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x == "lang").unwrap_or(false)));
+    }
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == key {
+                    let v = v.split("\t#").next().unwrap_or(v).split("##").next().unwrap_or(v).trim();
+                    if !v.is_empty() {
+                        return Some(v.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// What people see for a pack: the language file's text for keys like "pack.name", without colour codes.
+fn readable(pack_dir: &Path, raw: &str) -> String {
+    let raw = raw.trim();
+    let text = if looks_like_key(raw) { lang_text(pack_dir, raw).unwrap_or_else(|| raw.to_string()) } else { raw.to_string() };
+    strip_codes(&text)
+}
+
+fn looks_like_key(raw: &str) -> bool {
+    !raw.is_empty() && !raw.contains(' ') && raw.contains('.') && raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+}
+
+/// A name for a pack whose language file is missing: its folder name, made readable.
+fn folder_name(dir: &Path) -> String {
+    let f = dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    f.replace(['_', '-'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Details about an installed pack, read from its folder.
+#[derive(Debug, Clone)]
+struct PackInfo {
+    uuid: String,
+    version: Value,
+    name: String,
+    description: String,
+    behavior: bool,
+    deps: Vec<String>,
+    dir: PathBuf,
+}
+
+fn pack_info(dir: &Path, behavior: bool) -> Option<PackInfo> {
+    let bytes = std::fs::read(dir.join("manifest.json")).ok()?;
+    let (uuid, version, raw_name, _) = parse_manifest(&bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_start_matches('\u{feff}');
+    let v: Value = serde_json::from_str(text).or_else(|_| serde_json::from_str(&strip_json_comments(text))).unwrap_or(Value::Null);
+    let raw_desc = v["header"]["description"].as_str().unwrap_or("");
+    let deps = v["dependencies"].as_array().map(|a| a.iter().filter_map(|d| d["uuid"].as_str().map(String::from)).collect()).unwrap_or_default();
+    let mut name = readable(dir, &raw_name);
+    if looks_like_key(&name) || name.is_empty() {
+        name = folder_name(dir);
+    }
+    let mut description = readable(dir, raw_desc);
+    if looks_like_key(&description) {
+        description = String::new();
+    }
+    Some(PackInfo { uuid, version, name, description, behavior, deps, dir: dir.to_path_buf() })
+}
+
+/// A name with words like "BP", "[RP]" or "Behavior Pack" taken off, to match the two halves of one add-on.
+fn base_name(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let words: Vec<String> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit()) && !["b", "r", "v", "bp", "rp", "behavior", "behaviour", "resource", "resources", "pack", "packs"].contains(w))
+        .map(String::from)
+        .collect();
+    words.join(" ")
+}
+
+/// Take "BP", "[RP]", "Behavior Pack" and the like off the end of a name shown for a whole add-on.
+fn tidy_group_name(name: &str) -> String {
+    // Brackets that hold only a version and a BP/RP mark, like "[1.0.9 B]" or "(Behavior)".
+    let mut n = String::new();
+    let mut rest = name;
+    while let Some(start) = rest.find(['[', '(']) {
+        let close = if rest[start..].starts_with('[') { ']' } else { ')' };
+        let Some(len) = rest[start..].find(close) else { break };
+        let inner = &rest[start + 1..start + len];
+        n.push_str(&rest[..start]);
+        if !is_mark(inner) {
+            n.push_str(&rest[start..=start + len]);
+        }
+        rest = &rest[start + len + 1..];
+    }
+    n.push_str(rest);
+    let mut n = n.split_whitespace().collect::<Vec<_>>().join(" ");
+    loop {
+        let before = n.clone();
+        for suffix in ["[BP]", "[RP]", "(BP)", "(RP)", " BP", " RP", " Behavior Pack", " Behaviour Pack", " Resource Pack", " Behavior", " Behaviour", " Resources", " Resource", "-BP", "-RP", "_BP", "_RP"] {
+            if n.len() > suffix.len() && n.to_lowercase().ends_with(&suffix.to_lowercase()) {
+                n.truncate(n.len() - suffix.len());
+                n = n.trim_end_matches([' ', '-', '_', '|']).to_string();
+            }
+        }
+        // A version at the end, shown as its own tag.
+        if let Some((head, last)) = n.rsplit_once(' ') {
+            if is_version(last) && !head.trim().is_empty() {
+                n = head.trim_end_matches([' ', '-', '_', '|']).to_string();
+            }
+        }
+        if n == before {
+            break;
+        }
+    }
+    if n.is_empty() { name.to_string() } else { n }
+}
+
+fn is_version(w: &str) -> bool {
+    let w = w.trim_start_matches(['v', 'V']);
+    w.contains('.') && w.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// True for "1.0.9 B", "BP", "Behavior", "v2 RP" and the like.
+fn is_mark(inner: &str) -> bool {
+    let words: Vec<String> = inner.split(|c: char| c.is_whitespace() || c == ',' || c == '|').filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect();
+    !words.is_empty()
+        && words.iter().all(|w| is_version(w) || w.chars().all(|c| c.is_ascii_digit()) || ["b", "r", "bp", "rp", "behavior", "behaviour", "resource", "resources", "pack", "addon", "add-on"].contains(&w.as_str()))
+}
+
+fn version_text(v: &Value) -> String {
+    match v {
+        Value::Array(a) => a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("."),
+        Value::String(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The add-ons turned on for the world, with the behavior and resource halves of one add-on together.
+pub fn installed_addons(server_dir: &Path) -> Vec<Value> {
+    let enabled = list_bedrock_packs(server_dir);
+    let infos: Vec<PackInfo> = enabled
+        .iter()
+        .filter_map(|p| pack_info(&server_dir.join(if p.behavior { "behavior_packs" } else { "resource_packs" }).join(&p.folder), p.behavior))
+        .collect();
+    let mut used = vec![false; infos.len()];
+    let mut out = Vec::new();
+    for i in 0..infos.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut group = vec![i];
+        // Its other half: a pack it depends on, one that depends on it, or one with the same name.
+        let partner = (0..infos.len()).find(|&j| {
+            !used[j] && infos[j].behavior != infos[i].behavior && (infos[i].deps.contains(&infos[j].uuid) || infos[j].deps.contains(&infos[i].uuid))
+        }).or_else(|| (0..infos.len()).find(|&j| !used[j] && infos[j].behavior != infos[i].behavior && !base_name(&infos[i].name).is_empty() && base_name(&infos[j].name) == base_name(&infos[i].name)));
+        if let Some(j) = partner {
+            used[j] = true;
+            group.push(j);
+        }
+        group.sort_by_key(|&k| !infos[k].behavior);
+        let main = &infos[group[0]];
+        let name = tidy_group_name(&main.name);
+        let description = group.iter().map(|&k| infos[k].description.clone()).find(|d| !d.is_empty()).unwrap_or_default();
+        let icon = group.iter().map(|&k| &infos[k]).find(|p| p.dir.join("pack_icon.png").exists()).map(|p| p.uuid.clone());
+        let parts: Vec<&str> = group.iter().map(|&k| if infos[k].behavior { "Behavior" } else { "Resource" }).collect();
+        out.push(json!({
+            "id": group.iter().map(|&k| infos[k].uuid.clone()).collect::<Vec<_>>().join(","),
+            "name": if name.is_empty() { "Unnamed pack".to_string() } else { name },
+            "description": description,
+            "version": version_text(&main.version),
+            "parts": parts,
+            "icon": icon,
+        }));
+    }
+    out
 }
 
 /// Packs turned on for the world, with names read from their manifests.
@@ -433,7 +631,10 @@ pub async fn sources(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
                 out.push(json!({ "id": "modrinth", "label": "Modrinth", "ready": true, "kinds": kinds }));
             }
         }
-        Edition::Bedrock => out.push(json!({ "id": "catalog", "label": "Rusty Panel catalog", "ready": true, "kinds": [{ "id": "addon", "label": "Add-ons" }] })),
+        Edition::Bedrock => {
+            out.push(json!({ "id": "catalog", "label": "Rusty Panel catalog", "ready": true, "kinds": [{ "id": "addon", "label": "Add-ons" }] }));
+            out.push(json!({ "id": "vatonage", "label": "Vatonage", "ready": true, "external": true, "kinds": [{ "id": "addon", "label": "Add-ons and modpacks" }] }));
+        }
     }
     if !cf_kinds.is_empty() {
         let cf = json!({ "id": "curseforge", "label": "CurseForge", "ready": cf_ready, "proxy": cf_proxy, "kinds": cf_kinds });
@@ -460,6 +661,9 @@ pub async fn search(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
     let cfg = st.server(&id)?;
     if q.source == "curseforge" {
         return Ok(Json(crate::curseforge::search(&st, &cfg, &q.q, &q.kind, q.offset).await?));
+    }
+    if q.source == "vatonage" {
+        return Ok(Json(crate::vatonage::search(&st.http, &q.q, q.offset).await?));
     }
     match cfg.edition {
         Edition::Java => {
@@ -612,40 +816,73 @@ pub async fn installed(State(st): State<AppState>, user: AuthUser, AxPath(id): A
                     for e in rd.flatten() {
                         let n = e.file_name().to_string_lossy().to_string();
                         if (kind != "datapack" && n.ends_with(".jar")) || (kind == "datapack" && (n.ends_with(".zip") || e.path().is_dir())) {
-                            v.push(json!({ "id": format!("{kind}:{n}"), "name": n, "kind": kind }));
+                            let shown = n.trim_end_matches(".jar").trim_end_matches(".zip").replace(['_', '-'], " ");
+                            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                            v.push(json!({ "id": format!("{kind}:{n}"), "name": shown, "file": n, "kind": kind, "parts": [match kind { "plugin" => "Plugin", "mod" => "Mod", _ => "Data pack" }], "size": size }));
                         }
                     }
                 }
             }
             v
         }
-        Edition::Bedrock => list_bedrock_packs(&dir)
-            .into_iter()
-            .map(|p| json!({ "id": p.uuid, "name": p.name, "kind": if p.behavior { "behavior pack" } else { "resource pack" }, "version": p.version }))
-            .collect(),
+        Edition::Bedrock => installed_addons(&dir),
     };
     Ok(Json(json!({ "items": items })))
 }
 
+/// A Bedrock pack's icon (pack_icon.png), for the Installed list.
+pub async fn icon(State(st): State<AppState>, user: AuthUser, AxPath((id, uuid)): AxPath<(String, String)>) -> ApiResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    user.require_server(&id)?;
+    let dir = st.server_dir(&id);
+    let folder = list_all_pack_folders(&dir).into_iter().find(|(u, p)| u == &uuid && p.join("pack_icon.png").exists()).map(|(_, p)| p).ok_or_else(|| AppError::not_found("No icon"))?;
+    let path = folder.join("pack_icon.png");
+    if std::fs::metadata(&path).map(|m| m.len() > 4_000_000).unwrap_or(true) {
+        return Err(AppError::not_found("No icon"));
+    }
+    let bytes = std::fs::read(path)?;
+    Ok(([(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, "private, max-age=3600")], bytes).into_response())
+}
+
 #[derive(Deserialize)]
 pub struct RemoveBody {
+    /// One add-on (a Bedrock add-on's packs joined with commas).
+    #[serde(default)]
     id: String,
+    /// Several add-ons at once.
+    #[serde(default)]
+    ids: Vec<String>,
 }
 
 pub async fn remove(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath<String>, Json(b): Json<RemoveBody>) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
     let cfg = st.server(&id)?;
     let dir = st.server_dir(&id);
-    match cfg.edition {
-        Edition::Java => {
-            let (kind, name) = b.id.split_once(':').ok_or_else(|| AppError::bad("Bad add-on id"))?;
-            let name = safe_file_name(name).ok_or_else(|| AppError::bad("Bad add-on id"))?;
-            let p = java_target_dir(&dir, if kind == "datapack" || kind == "mod" { kind } else { "plugin" }).join(name);
-            if p.is_dir() { std::fs::remove_dir_all(p)? } else { std::fs::remove_file(p).map_err(|_| AppError::not_found("Not installed"))? }
-        }
-        Edition::Bedrock => remove_bedrock_pack(&dir, &b.id).map_err(|e| AppError::bad(e.to_string()))?,
+    let mut all = b.ids.clone();
+    if !b.id.is_empty() {
+        all.push(b.id.clone());
     }
-    Ok(Json(json!({ "ok": true })))
+    if all.is_empty() {
+        return Err(AppError::bad("Pick at least one add-on"));
+    }
+    let mut removed = 0;
+    for one in &all {
+        match cfg.edition {
+            Edition::Java => {
+                let (kind, name) = one.split_once(':').ok_or_else(|| AppError::bad("Bad add-on id"))?;
+                let name = safe_file_name(name).ok_or_else(|| AppError::bad("Bad add-on id"))?;
+                let p = java_target_dir(&dir, if kind == "datapack" || kind == "mod" { kind } else { "plugin" }).join(name);
+                if p.is_dir() { std::fs::remove_dir_all(p)? } else { std::fs::remove_file(p).map_err(|_| AppError::not_found("Not installed"))? }
+            }
+            Edition::Bedrock => {
+                for uuid in one.split(',').map(str::trim).filter(|u| !u.is_empty()) {
+                    remove_bedrock_pack(&dir, uuid).map_err(|e| AppError::bad(e.to_string()))?;
+                }
+            }
+        }
+        removed += 1;
+    }
+    Ok(Json(json!({ "ok": true, "removed": removed })))
 }
 
 #[cfg(test)]
@@ -740,5 +977,56 @@ mod tests {
     fn release_asset_prefers_mcaddon() {
         let r = json!({"assets":[{"name":"source.zip","browser_download_url":"https://x/s.zip"},{"name":"VehiclesExpansion_V1.24.4.mcaddon","browser_download_url":"https://x/v.mcaddon"}]});
         assert_eq!(pick_release_asset(&r).unwrap().0, "https://x/v.mcaddon");
+    }
+}
+
+#[cfg(test)]
+mod tidy_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_pack(dir: &Path, uuid: &str, kind: &str, name: &str, deps: &[&str], lang: Option<&str>) {
+        std::fs::create_dir_all(dir.join("texts")).unwrap();
+        let m = json!({"format_version":2,"header":{"name":name,"description":"pack.description","uuid":uuid,"version":[1,2,10]},"modules":[{"type":kind,"uuid":format!("{uuid}-m"),"version":[1,0,0]}],"dependencies": deps.iter().map(|d| json!({"uuid": d, "version":[1,0,0]})).collect::<Vec<_>>()});
+        std::fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+        if let Some(l) = lang {
+            std::fs::File::create(dir.join("texts/en_US.lang")).unwrap().write_all(l.as_bytes()).unwrap();
+        }
+    }
+
+    #[test]
+    fn names_and_groups() {
+        assert_eq!(strip_codes("§bAdmin§d+§r §7v3.0.0 §8[BP]"), "Admin+ v3.0.0 [BP]");
+        assert_eq!(tidy_group_name("Admin+ v3.0.0 [BP]"), "Admin+");
+        assert_eq!(tidy_group_name("Cars Behavior Pack"), "Cars");
+        assert_eq!(tidy_group_name(&strip_codes("§6[§b1.0.9 B§6] §dAlylica's Myths & Magic")), "Alylica's Myths & Magic");
+        assert_eq!(tidy_group_name("OP Guns v4.0.2 (Behavior)"), "OP Guns");
+        assert_eq!(tidy_group_name(&strip_codes("§l§aRanzie's §4Rise & Survive 1.2.0")), "Ranzie's Rise & Survive");
+        assert_eq!(tidy_group_name("Visual Effects for Rise&Survive 1.2 (Might cause lag)"), "Visual Effects for Rise&Survive 1.2 (Might cause lag)");
+        assert_eq!(base_name("[1.0.9 B] Alylica's Myths & Magic"), base_name("[1.0.9 R] Alylica's Myths & Magic"));
+        let d = tempfile::tempdir().unwrap();
+        let s = d.path();
+        std::fs::write(s.join("server.properties"), "level-name=W\n").unwrap();
+        write_pack(&s.join("behavior_packs/a"), "aaaa", "data", "pack.name", &["bbbb"], Some("pack.name=Ore Boost\t#\npack.description=More ores\n"));
+        write_pack(&s.join("resource_packs/b"), "bbbb", "resources", "pack.name", &[], Some("pack.name=Ore Boost RP\n"));
+        write_pack(&s.join("behavior_packs/c"), "cccc", "data", "§bTrains §7[BP]", &[], None);
+        write_pack(&s.join("resource_packs/d"), "dddd", "resources", "Trains [RP]", &[], None);
+        write_pack(&s.join("behavior_packs/Lonely_Mod-BP"), "eeee", "data", "pack.name", &[], None);
+        std::fs::write(s.join("behavior_packs/c/pack_icon.png"), b"png").unwrap();
+        std::fs::create_dir_all(s.join("worlds/W")).unwrap();
+        std::fs::write(s.join("worlds/W/world_behavior_packs.json"), r#"[{"pack_id":"aaaa","version":[1,2,10]},{"pack_id":"cccc","version":[1,2,10]},{"pack_id":"eeee","version":[1,2,10]}]"#).unwrap();
+        std::fs::write(s.join("worlds/W/world_resource_packs.json"), r#"[{"pack_id":"bbbb","version":[1,2,10]},{"pack_id":"dddd","version":[1,2,10]}]"#).unwrap();
+        let items = installed_addons(s);
+        assert_eq!(items.len(), 3, "{items:?}");
+        assert_eq!(items[0]["name"], "Ore Boost");
+        assert_eq!(items[0]["description"], "More ores");
+        assert_eq!(items[0]["id"], "aaaa,bbbb");
+        assert_eq!(items[0]["version"], "1.2.10");
+        assert_eq!(items[1]["name"], "Trains");
+        assert_eq!(items[1]["id"], "cccc,dddd");
+        assert_eq!(items[1]["icon"], "cccc");
+        assert_eq!(items[2]["parts"], json!(["Behavior"]));
+        assert_eq!(items[2]["name"], "Lonely Mod");
+        assert_eq!(items[2]["description"], "");
     }
 }

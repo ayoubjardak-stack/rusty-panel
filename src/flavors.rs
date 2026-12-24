@@ -36,6 +36,7 @@ pub struct Flavor {
 
 pub const JAVA: &[Flavor] = &[
     Flavor { id: "paper", label: "Paper", group: "Plugins", addons: Addons::Plugins, note: "Fast and the most used. Runs Bukkit, Spigot and Paper plugins." },
+    Flavor { id: "crossplay", label: "Java + Bedrock (Paper with Geyser)", group: "Java + Bedrock", addons: Addons::Plugins, note: "A Paper server that Bedrock players can join too. Rusty Panel adds Geyser, Floodgate, ViaVersion and ViaBackwards, and opens a Java port and a Bedrock port." },
     Flavor { id: "purpur", label: "Purpur", group: "Plugins", addons: Addons::Plugins, note: "Paper with many extra settings. Runs Paper plugins." },
     Flavor { id: "leaf", label: "Leaf", group: "Plugins", addons: Addons::Plugins, note: "A Paper fork tuned for speed. Runs Paper plugins." },
     Flavor { id: "folia", label: "Folia", group: "Plugins", addons: Addons::Plugins, note: "Paper with multi-core regions, for big servers. Only plugins made for Folia work." },
@@ -45,7 +46,7 @@ pub const JAVA: &[Flavor] = &[
     Flavor { id: "forge", label: "Forge", group: "Mods", addons: Addons::Mods, note: "The classic mod loader for big mod packs." },
     Flavor { id: "neoforge", label: "NeoForge", group: "Mods", addons: Addons::Mods, note: "The newer Forge. Runs NeoForge mods." },
     Flavor { id: "velocity", label: "Velocity", group: "Proxy", addons: Addons::Proxy, note: "A proxy that joins several servers into one network. Players join the proxy, not the game servers." },
-    Flavor { id: "pumpkin", label: "Pumpkin (Rust, experimental)", group: "Other", addons: Addons::None, note: "A Java Edition server written in Rust. Still early: many game features are missing, and worlds can break between builds." },
+    Flavor { id: "pumpkin", label: "Pumpkin (Rust, experimental)", group: "Java + Bedrock", addons: Addons::None, note: "A server written in Rust that Java and Bedrock players can both join, on two ports. Still early: many game features are missing, and worlds can break between builds." },
     Flavor { id: "custom", label: "Custom jar", group: "Other", addons: Addons::Plugins, note: "Upload any server jar yourself in Update Center." },
 ];
 
@@ -63,7 +64,7 @@ pub fn addons(flavor: &str) -> Addons {
 /// Modrinth loader names for a flavor's plugins or mods.
 pub fn modrinth_loaders(flavor: &str) -> &'static [&'static str] {
     match flavor {
-        "paper" | "purpur" | "leaf" | "custom" => &["paper", "spigot", "bukkit", "purpur"],
+        "paper" | "purpur" | "leaf" | "custom" | "crossplay" => &["paper", "spigot", "bukkit", "purpur"],
         "folia" => &["folia"],
         "velocity" => &["velocity"],
         "fabric" => &["fabric"],
@@ -514,10 +515,120 @@ pub fn set_toml_address(path: &Path, section: &str, key: &str, port: u16) -> std
     std::fs::write(path, lines.join("\n").trim_start().to_string() + "\n")
 }
 
+/// Server types that take Bedrock players on a second port.
+pub fn takes_bedrock(flavor: &str) -> bool {
+    flavor == "crossplay" || flavor == "pumpkin"
+}
+
+fn geyser_api() -> String {
+    std::env::var("GEYSER_API_URL").unwrap_or_else(|_| "https://download.geysermc.org/v2".into())
+}
+
+/// Plugins a Java + Bedrock server gets: Geyser and Floodgate from GeyserMC, ViaVersion and ViaBackwards from Modrinth.
+pub async fn install_crossplay_plugins(http: &reqwest::Client, dir: &Path, rt: &Runtime) -> Result<()> {
+    let plugins = dir.join("plugins");
+    std::fs::create_dir_all(&plugins)?;
+    for (project, file) in [("geyser", "Geyser-Spigot.jar"), ("floodgate", "floodgate-spigot.jar")] {
+        rt.push(format!("[Rusty Panel] Downloading {file}..."));
+        let url = format!("{}/projects/{project}/versions/latest/builds/latest/downloads/spigot", geyser_api());
+        download_file(http, &url, &plugins.join(file), rt).await.map_err(|e| format!("{project}: {e}"))?;
+    }
+    for slug in ["viaversion", "viabackwards"] {
+        let url = format!("{}/project/{slug}/version?loaders=%5B%22paper%22%5D", crate::addons::modrinth());
+        let versions = get_json(http, &url).await.map_err(|e| format!("{slug}: {e}"))?;
+        let (file_url, name) = crate::addons::pick_modrinth_file(&versions).ok_or_else(|| format!("{slug} has no file to download"))?;
+        let name = Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| format!("{slug}.jar"));
+        // Remove older copies so only one version loads.
+        if let Ok(rd) = std::fs::read_dir(&plugins) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                if n.starts_with(slug) && n.ends_with(".jar") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        rt.push(format!("[Rusty Panel] Downloading {name}..."));
+        download_file(http, &file_url, &plugins.join(&name), rt).await.map_err(|e| format!("{slug}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Keep Geyser's settings in step with the panel: its Bedrock port, and Floodgate sign-in so
+/// Bedrock players don't need a Java account. Geyser writes config.yml on its first start.
+/// Returns true when the file changed.
+pub fn set_geyser_config(dir: &Path, bedrock_port: u16) -> std::io::Result<bool> {
+    let path = dir.join("plugins/Geyser-Spigot/config.yml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(false) };
+    let floodgate = dir.join("plugins").read_dir().map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("floodgate"))).unwrap_or(false);
+    let mut out = Vec::new();
+    let mut section = String::new();
+    for line in text.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let t = line.trim_start();
+        if indent == 0 && !t.starts_with('#') && t.ends_with(':') {
+            section = t.trim_end_matches(':').to_string();
+        }
+        if section == "bedrock" && indent > 0 && t.starts_with("port:") {
+            out.push(format!("{}port: {bedrock_port}", &line[..indent]));
+        } else if floodgate && t.starts_with("auth-type:") {
+            out.push(format!("{}auth-type: floodgate", &line[..indent]));
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    let new = out.join("\n") + "\n";
+    if new != text {
+        std::fs::write(&path, new)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Turn on Pumpkin's Bedrock listener at the given port.
+pub fn set_pumpkin_bedrock(path: &Path, port: u16) -> std::io::Result<()> {
+    set_toml_address(path, "networking.bedrock", "address", port)?;
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let mut cur = String::new();
+    for l in lines.iter_mut() {
+        let t = l.trim().to_string();
+        if t.starts_with('[') && t.ends_with(']') {
+            cur = t.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+        } else if cur == "networking.bedrock" && t.split('=').next().map(|k| k.trim() == "enabled").unwrap_or(false) {
+            *l = "enabled = true".into();
+        }
+    }
+    std::fs::write(path, lines.join("\n") + "\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn geyser_config_follows_panel() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("plugins/Geyser-Spigot")).unwrap();
+        std::fs::write(d.path().join("plugins/floodgate-spigot.jar"), b"x").unwrap();
+        std::fs::write(d.path().join("plugins/Geyser-Spigot/config.yml"), "# Geyser\nbedrock:\n  # The port\n  address: 0.0.0.0\n  port: 19132\n  clone-remote-port: false\nremote:\n  address: auto\n  port: 25565\n  auth-type: online\n").unwrap();
+        assert!(set_geyser_config(d.path(), 19140).unwrap());
+        let t = std::fs::read_to_string(d.path().join("plugins/Geyser-Spigot/config.yml")).unwrap();
+        assert!(t.contains("bedrock:\n  # The port\n  address: 0.0.0.0\n  port: 19140\n"), "{t}");
+        assert!(t.contains("remote:\n  address: auto\n  port: 25565\n  auth-type: floodgate\n"), "{t}");
+        assert!(!set_geyser_config(d.path(), 19140).unwrap());
+    }
+
+    #[test]
+    fn pumpkin_bedrock_on() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("pumpkin.toml");
+        std::fs::write(&p, "[networking.java]\nenabled = true\naddress = \"0.0.0.0:25565\"\n[networking.bedrock]\nenabled = false\naddress = \"0.0.0.0:19132\"\n").unwrap();
+        set_pumpkin_bedrock(&p, 19150).unwrap();
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(t.contains("[networking.bedrock]\nenabled = true\naddress = \"0.0.0.0:19150\""), "{t}");
+        assert!(t.contains("address = \"0.0.0.0:25565\""));
+    }
 
     #[test]
     fn forge_and_neoforge_versions() {

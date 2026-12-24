@@ -31,6 +31,7 @@ fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
         "count_players": cfg.count_players, "show_on_status": cfg.show_on_status,
         "addons": crate::flavors::addons(&cfg.flavor),
         "public_ip": cfg.public_ip,
+        "bedrock_port": cfg.bedrock_port,
         "backup_exclude": cfg.backup_exclude, "backup_compress": cfg.backup_compress, "backup_before_update": cfg.backup_before_update,
         "java_version": cfg.java_version, "java_auto": crate::java::auto(cfg), "java_system": crate::java::system_major(),
         "flavor_label": crate::flavors::get(&cfg.flavor).map(|f| f.label).unwrap_or(if cfg.edition == Edition::Bedrock { "Bedrock" } else { "Custom" }),
@@ -59,13 +60,19 @@ pub struct NewServer {
     memory_mb: Option<u32>,
     #[serde(default)]
     accept_eula: bool,
+    bedrock_port: Option<u16>,
 }
 
 fn check_port(st: &AppState, port: u16, except: Option<&str>) -> ApiResult<()> {
     if port < 1024 {
         return Err(AppError::bad("Pick a port from 1024 up"));
     }
-    let clash = st.store.read(|d| d.servers.iter().find(|s| Some(s.id.as_str()) != except && (s.port == port || (s.edition == Edition::Bedrock && s.port as u32 + 1 == port as u32))).map(|s| s.name.clone()));
+    let clash = st.store.read(|d| {
+        d.servers
+            .iter()
+            .find(|s| Some(s.id.as_str()) != except && (s.port == port || (s.edition == Edition::Bedrock && s.port as u32 + 1 == port as u32) || (s.bedrock_port > 0 && s.bedrock_port == port)))
+            .map(|s| s.name.clone())
+    });
     match clash {
         Some(n) => Err(AppError::conflict(format!("Port {port} is already used by {n}"))),
         None => Ok(()),
@@ -73,9 +80,20 @@ fn check_port(st: &AppState, port: u16, except: Option<&str>) -> ApiResult<()> {
 }
 
 /// The first free port for a new server, inside the ports Docker opens.
-fn free_port(st: &AppState, edition: Edition) -> u16 {
+pub fn free_port(st: &AppState, edition: Edition) -> u16 {
     let (first, last) = port_choice_range(edition);
-    let used: Vec<u16> = st.store.read(|d| d.servers.iter().flat_map(|s| if s.edition == Edition::Bedrock { vec![s.port, s.port.saturating_add(1)] } else { vec![s.port] }).collect());
+    let used: Vec<u16> = st.store.read(|d| {
+        d.servers
+            .iter()
+            .flat_map(|s| {
+                let mut v = if s.edition == Edition::Bedrock { vec![s.port, s.port.saturating_add(1)] } else { vec![s.port] };
+                if s.bedrock_port > 0 {
+                    v.push(s.bedrock_port);
+                }
+                v
+            })
+            .collect()
+    });
     let step = if edition == Edition::Java { 1 } else { 2 };
     let need: u16 = if edition == Edition::Java { 0 } else { 1 };
     (first..=last.saturating_sub(need)).step_by(step).find(|p| !used.contains(p) && !used.contains(&(p + need))).unwrap_or(first)
@@ -100,6 +118,17 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
     }
     let port = n.port.unwrap_or_else(|| free_port(&st, n.edition));
     check_port(&st, port, None)?;
+    // Java + Bedrock servers also get a Bedrock port.
+    let bedrock_port = if n.edition == Edition::Java && crate::flavors::takes_bedrock(&flavor) {
+        let p = n.bedrock_port.unwrap_or_else(|| free_port(&st, Edition::Bedrock));
+        check_port(&st, p, None)?;
+        if p == port {
+            return Err(AppError::bad("The Java and Bedrock ports must be different"));
+        }
+        p
+    } else {
+        0
+    };
     let cfg = ServerConfig::new(
         name,
         n.edition,
@@ -108,6 +137,8 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
         port,
         n.memory_mb.unwrap_or_else(|| st.store.read(|d| d.settings.default_memory_mb)).clamp(512, 65536),
     );
+    let mut cfg = cfg;
+    cfg.bedrock_port = bedrock_port;
     let dir = st.server_dir(&cfg.id);
     std::fs::create_dir_all(&dir)?;
     if cfg.edition == Edition::Java && flavor != "pumpkin" && flavor != "velocity" {
@@ -188,12 +219,19 @@ pub struct ServerUpdate {
     backup_compress: Option<bool>,
     backup_before_update: Option<bool>,
     public_ip: Option<String>,
+    bedrock_port: Option<u16>,
 }
 
 pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(u): Json<ServerUpdate>) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
     if let Some(p) = u.port {
         check_port(&st, p, Some(&id))?;
+    }
+    if let Some(p) = u.bedrock_port.filter(|p| *p > 0) {
+        check_port(&st, p, Some(&id))?;
+        if Some(p) == u.port || (u.port.is_none() && st.server(&id)?.port == p) {
+            return Err(AppError::bad("The Java and Bedrock ports must be different"));
+        }
     }
     if u.java_args.as_deref().map(|a| a.contains("-jar")).unwrap_or(false) {
         return Err(AppError::bad("Java arguments can't include -jar"));
@@ -281,6 +319,11 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
         }
         if let Some(v) = u.public_ip {
             s.public_ip = v.trim().to_string();
+        }
+        if let Some(p) = u.bedrock_port {
+            if crate::flavors::takes_bedrock(&s.flavor) && p > 0 {
+                s.bedrock_port = p;
+            }
         }
         Ok(s.clone())
     })??;
@@ -1272,6 +1315,10 @@ pub async fn clone_server(State(st): State<AppState>, user: AuthUser, Path(id): 
     cfg.id = uuid::Uuid::new_v4().to_string();
     cfg.name = if b.name.trim().is_empty() { format!("{} (copy)", src.name) } else { b.name.trim().to_string() }.chars().take(60).collect();
     cfg.port = free_port(&st, cfg.edition);
+    if cfg.bedrock_port > 0 {
+        cfg.bedrock_port = 0;
+        cfg.bedrock_port = free_port(&st, Edition::Bedrock);
+    }
     cfg.auto_start = false;
     cfg.created = chrono::Utc::now().timestamp();
     for j in cfg.schedules.iter_mut() {

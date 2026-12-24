@@ -324,7 +324,7 @@ async function createServerModal() {
     $("#flavor-note", m).className = "note small" + (fl.id === "pumpkin" ? " warn" : "");
     $("#flavor-note", m).textContent = fl.note;
     $("#port-note", m).innerHTML = edition === "java"
-      ? "Java servers use TCP ports." + (open.java ? ` Docker opens ports ${esc(span(open.java))} for you, so pick one in there.` : "")
+      ? (["crossplay", "pumpkin"].includes(fl.id) ? "Java players join on the port above (TCP). Rusty Panel also gives it a Bedrock port (UDP) for Bedrock players." : "Java servers use TCP ports.") + (open.java ? ` Docker opens ports ${esc(span(open.java))} for you, so pick one in there.` : "")
       : "Bedrock servers use UDP ports (the port and the one after it)." + (open.bedrock ? ` Docker opens ports ${esc(span(open.bedrock))} for you, so pick one in there.` : "");
     const flavor = edition === "java" ? fl.id : "bedrock";
     const my = ++loadId;
@@ -357,18 +357,22 @@ async function createServerModal() {
 function joinBox(s) {
   const here = location.hostname;
   const lan = here && !["localhost", "127.0.0.1", "::1", "[::1]"].includes(here) ? here : "";
-  const java = s.edition === "java";
-  const where = java ? "Multiplayer, then Add Server" : "Play, then the Servers tab, then Add Server";
-  const addr = (host) => (java ? `<span class="mono">${esc(host)}${s.port === 25565 ? "" : ":" + s.port}</span>` : `<span class="mono">${esc(host)}</span>, port <span class="mono">${s.port}</span>`);
+  const ip = lan || "your PC's IP";
+  const javaAddr = (host) => `<span class="mono">${esc(host)}${s.port === 25565 ? "" : ":" + s.port}</span>`;
+  const bedAddr = (host, port) => `<span class="mono">${esc(host)}</span>, port <span class="mono">${port}</span>`;
+  const rows = [];
+  if (s.edition === "java") rows.push({ who: "Java players", where: "Multiplayer, then Add Server", here: javaAddr("localhost"), lan: lan ? javaAddr(lan) : `${ip} with :${s.port}`, port: s.port, proto: "TCP" });
+  if (s.edition === "bedrock") rows.push({ who: "Bedrock players", where: "Play, then Servers, then Add Server", here: bedAddr("localhost", s.port), lan: bedAddr(ip, s.port), port: s.port, proto: "UDP and TCP" });
+  if (s.bedrock_port) rows.push({ who: "Bedrock players", where: "Play, then Servers, then Add Server", here: bedAddr("localhost", s.bedrock_port), lan: bedAddr(ip, s.bedrock_port), port: s.bedrock_port, proto: "UDP" });
   return `<h2>How to join</h2>
-    <p class="small">In Minecraft ${java ? "Java" : "Bedrock"}, open <b>${where}</b>.</p>
+    ${rows.map((r) => `<p class="small" style="margin:10px 0 4px"><b>${r.who}:</b> open ${r.where}.</p>
     <div class="join-grid">
-      <div><span class="muted small">On this PC</span><div>${addr("localhost")}</div></div>
-      <div><span class="muted small">Other devices on your Wi-Fi</span><div>${lan ? addr(lan) : `your PC's IP, ${java ? "with :" + s.port : "port " + s.port}`}</div>
-        ${lan ? "" : `<div class="muted small">To find it, open Command Prompt on this PC, type <span class="mono">ipconfig</span>, and use the IPv4 Address.</div>`}</div>
-      <div><span class="muted small">Friends far away</span><div class="small">Forward port ${s.port} (${java ? "TCP" : "UDP and TCP"}) on your router to this PC, then they use your public IP.</div></div>
-    </div>
-    <p class="muted small" style="margin:10px 0 0">The server must say Online first. If Crafty or another server on this PC also uses port ${s.port}, Minecraft can reach the wrong one: change the port here in Config (for example to ${java ? s.port + 10 : s.port + 10}) and restart.</p>`;
+      <div><span class="muted small">On this PC</span><div>${r.here}</div></div>
+      <div><span class="muted small">Other devices on your Wi-Fi</span><div>${r.lan}</div></div>
+      <div><span class="muted small">Friends far away</span><div class="small">Forward port ${r.port} (${r.proto}) on your router to this PC, then they use your public IP.</div></div>
+    </div>`).join("")}
+    ${lan ? "" : `<p class="muted small" style="margin:8px 0 0">To find your PC's IP, open Command Prompt on this PC, type <span class="mono">ipconfig</span>, and use the IPv4 Address.</p>`}
+    <p class="muted small" style="margin:6px 0 0">The server must say Online first. If Crafty or another server on this PC uses the same port, Minecraft can reach the wrong one: change the port in Config and restart.</p>`;
 }
 const TAB_PERM = { schedule: "schedule", backups: "backups", files: "files", config: "config", players: "players", addons: "addons", update: "update" };
 const can = (perm) => isAdmin() || (state.me && (state.me.permissions || []).includes(perm));
@@ -407,7 +411,7 @@ async function pageServer(id, tab = "terminal") {
         <p><b>Players:</b> ${cur.players.length}${cur.max_players ? "/" + cur.max_players : ""}</p></div>
       <div><p><b>Version:</b> ${esc(cur.flavor === "custom" ? "custom jar" : cur.version)}</p>
         <p><b>Server type:</b> <span class="accent-text">${esc(cur.edition)}-${esc(cur.flavor)}</span> <span class="muted small">(${esc(cur.flavor_label)})</span></p>
-        <p><b>Port:</b> <span class="mono">${cur.port}${cur.edition === "bedrock" ? "/udp" : ""}</span></p></div></div>`;
+        <p><b>Port:</b> <span class="mono">${cur.port}${cur.edition === "bedrock" ? " (Bedrock)" : cur.bedrock_port ? " (Java)" : ""}</span>${cur.bedrock_port ? ` <span class="mono">${cur.bedrock_port} (Bedrock)</span>` : ""}</p></div></div>`;
     return cur;
   };
   await refresh();
@@ -612,11 +616,13 @@ async function tabAddons(s) {
       : "This server type has no add-ons in the store."}</div></div>`;
     return;
   }
+  const startOn = sessionStorage.getItem("addonView") === "installed" ? "installed" : "browse";
   $("#tab").innerHTML = `
-    <div class="card"><div class="card-head"><h2>Installed</h2>
+    <div class="subtabs"><button data-view="browse" class="${startOn === "browse" ? "on" : ""}">Browse</button><button data-view="installed" class="${startOn === "installed" ? "on" : ""}">Installed <span class="count" id="inst-count"></span></button></div>
+    <div class="card" id="view-installed" style="${startOn === "installed" ? "" : "display:none"}"><div class="card-head"><h2>Installed on this server</h2>
       <label class="btn btn-sm" style="margin:0">Upload ${java ? (s.addons === "mods" ? "mod .jar / .zip" : ".jar / .zip") : ".mcaddon / .mcpack / .mcworld"}<input type="file" id="a-up" multiple hidden accept="${java ? ".jar,.zip" : ".mcaddon,.mcpack,.mcworld,.zip"}"></label></div>
       <div id="installed"><div class="spinner"></div></div></div>
-    <div class="card"><div class="card-head"><h2>Add-on store</h2>
+    <div class="card" id="view-browse" style="${startOn === "browse" ? "" : "display:none"}"><div class="card-head"><h2>Add-on store</h2>
       <form class="row" id="search" style="flex:1;max-width:720px">
         <select name="source" style="width:auto">${sources.map((x) => `<option value="${x.id}">${esc(x.label)}</option>`).join("")}</select>
         <select name="kind" style="width:auto"></select>
@@ -626,7 +632,15 @@ async function tabAddons(s) {
       <div class="grid" id="results"></div>
       <div class="row" style="justify-content:center;margin-top:14px" id="more"></div></div>`;
   const f = $("#search");
+  const showView = (v) => {
+    sessionStorage.setItem("addonView", v);
+    $$(".subtabs button").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
+    $("#view-installed").style.display = v === "installed" ? "" : "none";
+    $("#view-browse").style.display = v === "browse" ? "" : "none";
+  };
+  $$(".subtabs button").forEach((b) => (b.onclick = () => showView(b.dataset.view)));
   const notes = {
+    vatonage: `<div class="note small">From <a href="https://vatonage.com" target="_blank" rel="noopener">Vatonage</a>. Vatonage has no way for panels to download, and its downloads go through its own page, so <b>Open</b> takes you there. Download the add-on, then come back and use <b>Upload</b> in the Installed tab. Some entries are paid Marketplace packs.</div>`,
     modrinth: s.flavor === "vanilla"
       ? `<div class="note">Vanilla servers can't run plugins. Data packs work, or switch to a Paper server for plugins.</div>`
       : `<div class="note small">From <a href="https://modrinth.com" target="_blank" rel="noopener">Modrinth</a>, matched to your server's version.</div>`,
@@ -637,7 +651,7 @@ async function tabAddons(s) {
     const src = sources.find((x) => x.id === f.source.value);
     f.kind.innerHTML = src.kinds.map((k) => `<option value="${k.id}">${esc(k.label)}</option>`).join("");
     f.kind.style.display = src.kinds.length > 1 ? "" : "none";
-    f.q.placeholder = src.id === "modrinth" ? (s.addons === "mods" ? "Search mods, like Sodium or JEI" : "Search plugins, like WorldEdit or EssentialsX") : src.id === "catalog" ? "Search the catalog" : "Search CurseForge";
+    f.q.placeholder = src.id === "modrinth" ? (s.addons === "mods" ? "Search mods, like Sodium or JEI" : "Search plugins, like WorldEdit or EssentialsX") : src.id === "catalog" ? "Search the catalog" : src.id === "vatonage" ? "Search Vatonage, like backpacks or create" : "Search CurseForge";
     $("#source-note").innerHTML = src.ready ? notes[src.id] || ""
       : `<div class="note warn">CurseForge is off. ${isAdmin() ? `Add a key or a proxy in <a href="#/settings">Panel settings</a>.` : "Ask an admin to turn it on in Panel settings."}</div>`;
     $("#results").innerHTML = ""; $("#more").innerHTML = "";
@@ -645,13 +659,38 @@ async function tabAddons(s) {
   };
   const drawInstalled = async () => {
     const r = await api("GET", `/servers/${s.id}/addons/installed`);
-    $("#installed").innerHTML = r.items.length ? `<table><tbody>${r.items.map((i) => `<tr><td><b>${esc(i.name)}</b></td><td class="muted">${esc(i.kind)}${i.version ? " " + esc(Array.isArray(i.version) ? i.version.join(".") : i.version) : ""}</td>
-      <td class="actions"><button class="btn-sm btn-red" data-rm="${esc(i.id)}" data-name="${esc(i.name)}">Remove</button></td></tr>`).join("")}</tbody></table>`
-      : `<div class="muted">Nothing installed yet.</div>`;
-    $$("[data-rm]").forEach((b) => (b.onclick = async () => {
-      if (!(await confirmBox("Remove " + b.dataset.name + "?", "It will be deleted from the server. Restart the server afterwards.", "Remove"))) return;
-      await run(() => api("POST", `/servers/${s.id}/addons/remove`, { id: b.dataset.rm }), "Removed"); drawInstalled();
-    }));
+    $("#inst-count").textContent = r.items.length || "";
+    $("#installed").innerHTML = r.items.length ? `<div class="bulk-bar">
+        <label class="check"><input type="checkbox" id="sel-all"> <span>Select all</span></label>
+        <span class="muted small" id="sel-count"></span>
+        <button class="btn-sm btn-red" id="rm-sel" disabled>Remove selected</button></div>
+      <div class="addon-list">${r.items.map((i) => `<label class="addon-row">
+        <input type="checkbox" class="sel" value="${esc(i.id)}" data-name="${esc(i.name)}">
+        ${i.icon ? `<img class="addon-icon" src="/api/servers/${s.id}/addons/icon/${enc(i.icon)}" alt="" data-letter="${esc((i.name || "?")[0].toUpperCase())}">` : `<div class="addon-icon ph">${esc((i.name || "?")[0].toUpperCase())}</div>`}
+        <div class="addon-main"><div class="addon-name">${esc(i.name)}</div>
+          ${i.description ? `<div class="addon-desc">${esc(i.description)}</div>` : i.file ? `<div class="addon-desc mono">${esc(i.file)}</div>` : ""}
+          <div class="addon-tags">${(i.parts || []).map((p) => `<span class="tag">${esc(p)}</span>`).join("")}${i.version ? `<span class="tag muted-tag">v${esc(i.version)}</span>` : ""}${i.size ? `<span class="tag muted-tag">${fmtBytes(i.size)}</span>` : ""}</div></div>
+        <button type="button" class="btn-sm btn-quiet" data-uninstall="${esc(i.id)}" data-name="${esc(i.name)}" title="Take it off this server">Remove</button></label>`).join("")}</div>`
+      : `<div class="empty">Nothing installed yet. Find add-ons in Browse, or upload a file.</div>`;
+    $$("#installed img.addon-icon").forEach((img) => (img.onerror = () => { const d = document.createElement("div"); d.className = "addon-icon ph"; d.textContent = img.dataset.letter; img.replaceWith(d); }));
+    const boxes = $$("#installed .sel");
+    const sync = () => {
+      const on = boxes.filter((b) => b.checked);
+      if ($("#rm-sel")) { $("#rm-sel").disabled = !on.length; $("#rm-sel").textContent = on.length ? `Remove ${on.length} selected` : "Remove selected"; }
+      if ($("#sel-count")) $("#sel-count").textContent = on.length ? `${on.length} of ${boxes.length} picked` : "";
+      if ($("#sel-all")) { $("#sel-all").checked = on.length === boxes.length && boxes.length > 0; $("#sel-all").indeterminate = on.length > 0 && on.length < boxes.length; }
+      boxes.forEach((b) => b.closest(".addon-row").classList.toggle("picked", b.checked));
+    };
+    boxes.forEach((b) => (b.onchange = sync));
+    if ($("#sel-all")) $("#sel-all").onchange = (e) => { boxes.forEach((b) => (b.checked = e.target.checked)); sync(); };
+    const removeIds = async (ids, names) => {
+      const what = ids.length === 1 ? names[0] : `${ids.length} add-ons`;
+      const list = ids.length > 1 ? ` (${names.slice(0, 6).join(", ")}${names.length > 6 ? ", and more" : ""})` : "";
+      if (!(await confirmBox("Remove " + what + "?", "They're taken off the server" + list + ". Restart the server afterwards.", "Remove"))) return;
+      await run(() => api("POST", `/servers/${s.id}/addons/remove`, { ids }), ids.length === 1 ? "Removed" : `Removed ${ids.length} add-ons`); drawInstalled();
+    };
+    if ($("#rm-sel")) $("#rm-sel").onclick = () => { const on = boxes.filter((b) => b.checked); removeIds(on.map((b) => b.value), on.map((b) => b.dataset.name)); };
+    $$("[data-uninstall]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); removeIds([b.dataset.uninstall], [b.dataset.name]); }));
   };
   let offset = 0;
   const search = async (append = false) => {
@@ -664,7 +703,7 @@ async function tabAddons(s) {
         <div class="body"><div class="title"><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.title)}</a></div>
           <div class="muted small">by ${esc(i.author)}${i.downloads ? " &middot; " + Number(i.downloads).toLocaleString() + " downloads" : ""}</div>
           <div class="desc">${esc(i.description)}</div>
-          <div class="foot"><span class="badge">${esc(sources.find((x) => x.id === source).label)}</span><button class="btn-sm btn-primary" data-inst="${esc(i.id)}">Install</button></div></div></div>`).join("");
+          <div class="foot"><span class="badge">${esc(sources.find((x) => x.id === source).label)}</span>${i.external ? `<a class="btn btn-sm btn-primary" href="${esc(i.url)}" target="_blank" rel="noopener">Open &#8599;</a>` : `<button class="btn-sm btn-primary" data-inst="${esc(i.id)}">Install</button>`}</div></div></div>`).join("");
     if (append) $("#results").insertAdjacentHTML("beforeend", html); else $("#results").innerHTML = html || `<div class="empty">Nothing found.</div>`;
     offset += res.items.length;
     $("#more").innerHTML = res.total > offset && res.items.length ? `<button id="more-btn">Load more</button>` : "";
@@ -682,7 +721,7 @@ async function tabAddons(s) {
   $("#a-up").onchange = async (e) => {
     const fd = new FormData(); for (const x of e.target.files) fd.append("file", x, x.name);
     const r = await run(() => api("POST", `/servers/${s.id}/addons/upload`, fd));
-    if (r) toast("Installed " + r.installed.join(", ") + ". " + (r.hint || "Restart the server to load it."));
+    if (r) { toast("Installed " + r.installed.join(", ") + ". " + (r.hint || "Restart the server to load it.")); showView("installed"); }
     e.target.value = ""; drawInstalled();
   };
   drawInstalled().catch((e) => toast(e.message, true));
@@ -736,6 +775,7 @@ async function tabConfig(s) {
       <div class="form-grid">
         ${field("name", "Name", "", s.name, 'maxlength="60"')}
         ${field("port", "Port", java ? "TCP" : "UDP and TCP, the next port is used for IPv6", s.port, 'type="number" min="1024" max="65535"')}
+        ${s.bedrock_port || ["crossplay", "pumpkin"].includes(s.flavor) ? field("bedrock_port", "Bedrock port", "UDP, for Bedrock players", s.bedrock_port, 'type="number" min="1024" max="65535"') : ""}
         ${java ? "" : field("public_ip", "Public address", "- only if players far away can't join: your PC's IP as others reach it. Leave empty for most setups.", s.public_ip || "", 'placeholder="192.168.1.20" class="mono"')}
         ${java && s.flavor !== "pumpkin" ? field("memory_mb", "Memory (MB)", "", s.memory_mb, 'type="number" min="512" step="256"') + field("java_args", "Extra Java arguments", "", s.java_args, 'placeholder="-XX:+UseG1GC"') : ""}
       </div>
@@ -781,6 +821,7 @@ async function tabConfig(s) {
     };
     if (isAdmin()) body.exec_command = f.exec_command.value;
     if (f.public_ip) body.public_ip = f.public_ip.value;
+    if (f.bedrock_port) body.bedrock_port = num("bedrock_port");
     if (f.java_version) body.java_version = f.java_version.value;
     if (f.memory_mb) { body.memory_mb = num("memory_mb"); body.java_args = f.java_args.value; }
     if (await run(() => api("PUT", "/servers/" + s.id, body), "Saved")) pageServer(s.id, "config");

@@ -133,6 +133,9 @@ pub struct ServerConfig {
     /// Bedrock: the address players use to reach this PC, for server-public-ip. Empty leaves it out.
     #[serde(default)]
     pub public_ip: String,
+    /// A second port for Bedrock players on Java servers that take both (crossplay with Geyser, Pumpkin). 0 means none.
+    #[serde(default)]
+    pub bedrock_port: u16,
 }
 
 fn default_java() -> String {
@@ -215,6 +218,7 @@ impl ServerConfig {
             backup_compress: true,
             backup_before_update: true,
             public_ip: String::new(),
+            bedrock_port: 0,
         }
     }
 

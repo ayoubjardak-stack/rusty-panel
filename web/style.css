@@ -216,3 +216,68 @@ textarea { width: 100%; box-sizing: border-box; }
 .join h2 { margin-bottom: 6px; }
 .join-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 24px; margin-top: 8px; }
 .join-grid .mono { font-size: 15px; }
+
+/* ---------- Cleaner look (0.6.2) ---------- */
+:root { --radius: 14px; --shadow: 0 1px 2px rgba(0,0,0,.18), 0 6px 20px rgba(0,0,0,.12); }
+[data-theme=light] { --shadow: 0 1px 2px rgba(20,22,40,.06), 0 6px 20px rgba(20,22,40,.06); }
+.content { padding: 28px 32px; }
+.card { border-color: color-mix(in srgb, var(--line) 70%, transparent); box-shadow: var(--shadow); padding: 22px 24px; }
+.card-head { margin-bottom: 16px; }
+h2 { letter-spacing: .1px; }
+button, .btn { border-radius: 9px; transition: background .15s, border-color .15s, color .15s, transform .05s; }
+button:active, .btn:active { transform: translateY(1px); }
+.btn-sm { border-radius: 8px; }
+input, select, textarea { border-radius: 9px; padding: 9px 12px; }
+
+/* Sidebar: rounded highlight instead of a bar */
+.nav a { margin: 1px 10px; padding: 9px 12px; border-left: 0; border-radius: 9px; }
+.nav a.active { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text); font-weight: 600; }
+.nav-title { padding: 16px 22px 6px; }
+
+/* Server tabs */
+.tabs { gap: 2px; margin-bottom: 22px; }
+.tabs a { padding: 10px 14px; border-bottom-width: 2px; border-radius: 8px 8px 0 0; }
+.tabs a:hover { background: color-mix(in srgb, var(--panel-2) 60%, transparent); }
+.tabs a.active { color: var(--text); font-weight: 600; }
+
+/* Tables: quieter lines and danger buttons that don't shout */
+th, td { border-bottom-color: color-mix(in srgb, var(--line) 60%, transparent); }
+tbody tr:hover td { background: color-mix(in srgb, var(--panel-2) 45%, transparent); }
+td.actions .btn-red { background: transparent; color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+td.actions .btn-red:hover { background: var(--red); color: #fff; }
+td.actions .btn-yellow { background: transparent; color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 45%, transparent); }
+td.actions .btn-yellow:hover { background: var(--yellow); color: #222; }
+
+/* Store cards */
+.store-item { transition: border-color .15s, transform .15s; }
+.store-item:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); transform: translateY(-1px); }
+
+/* Add-on store: Browse / Installed switch */
+.subtabs { display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+.subtabs button { border: 0; background: transparent; padding: 8px 18px; border-radius: 9px; color: var(--muted); font-weight: 600; }
+.subtabs button:hover { color: var(--text); }
+.subtabs button.on { background: var(--accent); color: #fff; }
+.subtabs .count { opacity: .85; font-size: 12px; margin-left: 2px; }
+
+/* Installed add-ons */
+.addon-list { display: flex; flex-direction: column; }
+.addon-row { display: flex; align-items: center; gap: 16px; padding: 14px 6px; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.addon-row:last-child { border-bottom: 0; }
+.addon-row:hover { background: color-mix(in srgb, var(--panel-2) 45%, transparent); border-radius: 10px; }
+.addon-icon { width: 52px; height: 52px; border-radius: 12px; object-fit: cover; flex: none; image-rendering: pixelated; background: var(--panel-2); }
+.addon-icon.ph { display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 22px; color: var(--accent); }
+.addon-main { flex: 1; min-width: 0; }
+.addon-name { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.addon-desc { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.addon-tags { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+.tag { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-2); }
+.tag.muted-tag { background: var(--panel-2); color: var(--muted); font-weight: 500; }
+.btn-quiet { background: transparent; border-color: var(--line); color: var(--muted); }
+.btn-quiet:hover { border-color: var(--red); color: var(--red); }
+
+.bulk-bar { display: flex; align-items: center; gap: 14px; padding: 4px 6px 12px; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); margin-bottom: 4px; }
+.bulk-bar .check { margin: 0; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.bulk-bar #rm-sel { margin-left: auto; }
+.addon-row { cursor: pointer; }
+.addon-row .sel { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.addon-row.picked { background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 10px; }

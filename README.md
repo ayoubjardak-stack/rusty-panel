@@ -8,7 +8,8 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **Create servers**, downloaded and set up for you:
   - Java plugins: Paper, Purpur, Leaf, Folia
   - Java mods: Fabric, Quilt, Forge, NeoForge
-  - Vanilla, the Velocity proxy, and Pumpkin (a Java Edition server written in Rust, still experimental)
+  - Java + Bedrock (crossplay): a Paper server with Geyser, Floodgate, ViaVersion and ViaBackwards added for you, so Bedrock players and older Java versions can join. It gets a Java port and a Bedrock port.
+  - Vanilla, the Velocity proxy, and Pumpkin (a server written in Rust that Java and Bedrock players can both join on two ports, still experimental)
   - Your own server jar
   - Bedrock: Mojang's Bedrock Dedicated Server
 - **Server details** like Crafty: status, start time, uptime, CPU, memory, players, version and type.
@@ -25,7 +26,8 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **Backups**: zip the whole server (the server is told to save first), download, restore and delete.
 - **Built-in add-on store**:
   - Java: plugins and data packs from [Modrinth](https://modrinth.com) and [CurseForge](https://www.curseforge.com/minecraft), matched to your server's version.
-  - Bedrock: add-ons, texture packs and maps from CurseForge (the default source), a catalog of add-ons from GitHub releases (admins can add more), and upload of `.mcaddon`, `.mcpack` and `.mcworld` files. Packs are unpacked and turned on for the world automatically.
+  - Bedrock: add-ons, texture packs and maps from CurseForge (the default source), a catalog of add-ons from GitHub releases (admins can add more), [Vatonage](https://vatonage.com) to browse (you download on their site, then upload here), and upload of `.mcaddon`, `.mcpack` and `.mcworld` files. Packs are unpacked and turned on for the world automatically.
+  - An **Installed** tab with each add-on's icon, real name (from its language file, without colour codes) and version, the behavior and resource halves shown as one add-on, and tick boxes to remove several at once.
 - **Update Center**: change the Java version, get the newest Bedrock server, or upload server files yourself (a Bedrock server zip from minecraft.net, or any server jar).
 - **Config**: name, port, memory, Java arguments, start command, stop command, autostart delay, shutdown timeout, ignored crash exit codes, old log cleanup, auto start, crash detection, total player count, public status page and a `server.properties` editor.
 - **Webhooks**: messages in Discord, or any app that takes JSON webhooks, when a server starts, stops, crashes, makes a backup or gets updated, or a player joins or leaves. Each webhook can be for some servers or all, and has a Test button.
@@ -39,6 +41,18 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **HTTPS** like Crafty: a self-signed certificate out of the box, or your own one from Panel settings.
 - **Panel settings**: panel name, dark or light theme, accent colour, memory for new servers, how many backups to keep, the CurseForge key or proxy, and the Bedrock catalog.
 - **Users and logins**: admin and user roles, per-server access for users, password changes. Passwords are stored with Argon2.
+
+## Install with one line (Linux and macOS)
+
+On a Linux PC, a CasaOS box, a Raspberry Pi or a Mac that has Docker, open a terminal and run:
+
+```
+curl -fsSL https://ayoubcraft.vercel.app/install.sh | sh
+```
+
+It makes a `rusty-panel` folder in your home folder with a `docker-compose.yml` and a `.env` file, downloads the Rusty Panel image from Docker Hub and starts it on https://localhost:8000. Run the same line again to update. To change the ports, put them in front of `sh`, like `curl -fsSL https://ayoubcraft.vercel.app/install.sh | PANEL_PORT=8080 sh`, or edit `.env` afterwards. The script is [install.sh](install.sh) in this repo.
+
+On Windows, use Docker Desktop and the steps below.
 
 ## Run it with Docker (Windows, Mac or Linux)
 
@@ -106,7 +120,8 @@ Settings come from environment variables:
 | Forge, NeoForge | Mods and data packs | |
 | Vanilla | Data packs | |
 | Velocity | Proxy plugins | Players join the proxy, which sends them to your other servers. |
-| Pumpkin | None from the store | Written in Rust and still early: many game features are missing. Pick the latest release or the nightly build. |
+| Java + Bedrock | Plugins and data packs | Paper with Geyser, Floodgate, ViaVersion and ViaBackwards. Bedrock players join on the server's Bedrock port (UDP), Java players on its Java port. Geyser writes its settings on the first start, so restart the server once after that; Rusty Panel then sets the Bedrock port and Floodgate for you. |
+| Pumpkin | None from the store | Written in Rust and still early: many game features are missing. Java and Bedrock players can both join: it gets a Java port and a Bedrock port. Pick the latest release or the nightly build. |
 
 ## Java
 

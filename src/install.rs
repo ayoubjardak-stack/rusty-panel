@@ -35,7 +35,7 @@ pub async fn versions(http: &reqwest::Client, flavor: &str) -> Result<Vec<String
             let v = get_json(http, MOJANG_MANIFEST).await?;
             Ok(parse_mojang_releases(&v))
         }
-        "paper" => {
+        "paper" | "crossplay" => {
             let v = get_json(http, &paper_api()).await?;
             Ok(parse_paper_versions(&v))
         }
@@ -291,10 +291,14 @@ async fn download_curl(url: &str, dest: &Path, rt: &Runtime) -> Result<()> {
 
 /// Install (or update) a Java server jar. Returns the exact version installed.
 pub async fn install_java(http: &reqwest::Client, flavor: &str, version: &str, dir: &Path, port: u16, rt: &Runtime) -> Result<String> {
-    let exact = if flavor == "vanilla" || flavor == "paper" {
-        let (url, exact) = java_jar_url(http, flavor, version).await?;
-        rt.push(format!("[Rusty Panel] Downloading {flavor} {exact}..."));
+    let exact = if flavor == "vanilla" || flavor == "paper" || flavor == "crossplay" {
+        let jar_flavor = if flavor == "crossplay" { "paper" } else { flavor };
+        let (url, exact) = java_jar_url(http, jar_flavor, version).await?;
+        rt.push(format!("[Rusty Panel] Downloading {jar_flavor} {exact}..."));
         download_file(http, &url, &dir.join("server.jar"), rt).await?;
+        if flavor == "crossplay" {
+            crate::flavors::install_crossplay_plugins(http, dir, rt).await?;
+        }
         exact
     } else {
         crate::flavors::install(http, flavor, version, dir, rt).await?

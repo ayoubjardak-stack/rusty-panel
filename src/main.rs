@@ -15,6 +15,7 @@ mod java;
 mod runtime;
 mod store;
 mod tls;
+mod vatonage;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::header;
@@ -156,6 +157,7 @@ pub fn router(state: AppState) -> Router {
         .route("/servers/{id}/addons/upload", post(addons::upload))
         .route("/servers/{id}/addons/installed", get(addons::installed))
         .route("/servers/{id}/addons/remove", post(addons::remove))
+        .route("/servers/{id}/addons/icon/{uuid}", get(addons::icon))
         .layer(axum::middleware::from_fn_with_state(state.clone(), audit_layer));
 
     Router::new()
@@ -383,6 +385,16 @@ async fn main() {
         }
     };
     let _ = STATE.set(state.clone());
+    // Servers that take Bedrock players too (Pumpkin, Java + Bedrock) get a Bedrock port if they have none.
+    let need: Vec<String> = state.store.read(|d| d.servers.iter().filter(|s| s.bedrock_port == 0 && flavors::takes_bedrock(&s.flavor)).map(|s| s.id.clone()).collect());
+    for id in need {
+        let p = api::free_port(&state, store::Edition::Bedrock);
+        let _ = state.store.write(|d| {
+            if let Some(s) = d.servers.iter_mut().find(|s| s.id == id) {
+                s.bedrock_port = p;
+            }
+        });
+    }
 
     let (crash_tx, crash_rx) = tokio::sync::mpsc::unbounded_channel();
     state.manager.set_crash_sender(crash_tx);

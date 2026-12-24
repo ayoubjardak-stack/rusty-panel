@@ -1,6 +1,6 @@
 [package]
 name = "rusty-panel"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 description = "Rusty Panel: a web panel for running Minecraft Java and Bedrock servers"
 license = "MIT"
