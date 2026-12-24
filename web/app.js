@@ -406,11 +406,12 @@ function joinBox(s) {
   return `<h2>How to join</h2>
     ${rows.map((r) => `<p class="small" style="margin:10px 0 4px"><b>${r.who}:</b> open ${r.where}.</p>
     <div class="join-grid">
-      <div><span class="muted small">On this PC</span><div>${r.here}</div></div>
-      <div><span class="muted small">Other devices on your Wi-Fi</span><div>${r.lan}</div></div>
+      <div><span class="muted small">From your PC, phone or console at home</span><div>${r.lan}</div></div>
+      <div><span class="muted small">Only on the computer that runs Rusty Panel</span><div>${r.here}</div></div>
       <div><span class="muted small">Friends far away</span><div class="small">Forward port ${r.port} (${r.proto}) on your router to this PC, then they use your public IP.</div></div>
     </div>`).join("")}
     ${lan ? "" : `<p class="muted small" style="margin:8px 0 0">To find your PC's IP, open Command Prompt on this PC, type <span class="mono">ipconfig</span>, and use the IPv4 Address.</p>`}
+    <p class="muted small" style="margin:6px 0 0">If Rusty Panel runs on another computer, like a CasaOS box, use its address, not localhost. Its Docker container must also publish this port.</p>
     <p class="muted small" style="margin:6px 0 0">The server must say Online first. If Crafty or another server on this PC uses the same port, Minecraft can reach the wrong one: change the port in Config and restart.</p>`;
 }
 const TAB_PERM = { schedule: "schedule", backups: "backups", files: "files", config: "config", players: "players", addons: "addons", update: "update" };
