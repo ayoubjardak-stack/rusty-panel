@@ -70,13 +70,15 @@ To add Rusty Panel as a custom app instead, use [casaos.yml](casaos.yml): in Cas
 | Ports | For |
 | --- | --- |
 | 8000 (TCP) | the panel |
-| 25565 to 25574 (TCP) | Java servers, one port each (10 servers) |
-| 19132 to 19151 (UDP and TCP) | Bedrock servers and the WaterdogPE proxy, two ports each (10 servers) |
-| 8100 to 8105 (TCP) | web maps like BlueMap |
+| 25601 to 25650 (TCP) | Java servers, one port each (50 servers) |
+| 19233 to 19282 (UDP and TCP) | Bedrock servers and the WaterdogPE proxy, two ports each (25 servers) |
+| 8151 to 8156 (TCP) | web maps like BlueMap |
+
+These ports start just above Crafty Controller's (25500 to 25600 and 19132 to 19232), so Rusty Panel and Crafty can both run on the same CasaOS box. Because they aren't Minecraft's usual 25565 and 19132, players type the port when they join, like `192.168.1.119:25601`.
 
 The panel only gives new servers ports from this list, and warns you when a server's port isn't in it. For more servers, add port lines and widen `RUSTY_JAVA_PORTS` and `RUSTY_BEDROCK_PORTS` in the file to match. Servers and backups are kept in `/DATA/AppData/rusty-panel`.
 
-Set the Web UI to `https://` and port 8000. In Minecraft, join with the CasaOS box's address, like `192.168.1.119:25565`, not `localhost`.
+Set the Web UI to `https://` and port 8000. In Minecraft, join with the CasaOS box's address, like `192.168.1.119:25601`, not `localhost`.
 
 On Windows, use Docker Desktop and the steps below.
 

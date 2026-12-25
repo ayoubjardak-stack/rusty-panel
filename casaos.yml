@@ -1,7 +1,8 @@
 # Rusty Panel for CasaOS: import this in CasaOS (App Store > Custom Install > Import),
 # or run it with: docker compose -f casaos.yml up -d
 # CasaOS can turn a port range into one container port, so every port is on its own line.
-# Java servers: 25565-25574 (TCP). Bedrock servers: 19132-19151 (UDP and TCP, each server uses its port and the next).
+# Java servers: 25601-25650 (TCP). Bedrock servers: 19233-19282 (UDP and TCP, each server uses its port and the next).
+# These ports sit just above Crafty's (25500-25600 and 19132-19232), so both apps can run on the same CasaOS box.
 # Need more? Add lines, and widen RUSTY_JAVA_PORTS / RUSTY_BEDROCK_PORTS below to match.
 name: rusty-panel
 services:
@@ -14,173 +15,473 @@ services:
       - target: 8000
         published: "8000"
         protocol: tcp
-      - target: 25565
-        published: "25565"
+      - target: 25601
+        published: "25601"
         protocol: tcp
-      - target: 25566
-        published: "25566"
+      - target: 25602
+        published: "25602"
         protocol: tcp
-      - target: 25567
-        published: "25567"
+      - target: 25603
+        published: "25603"
         protocol: tcp
-      - target: 25568
-        published: "25568"
+      - target: 25604
+        published: "25604"
         protocol: tcp
-      - target: 25569
-        published: "25569"
+      - target: 25605
+        published: "25605"
         protocol: tcp
-      - target: 25570
-        published: "25570"
+      - target: 25606
+        published: "25606"
         protocol: tcp
-      - target: 25571
-        published: "25571"
+      - target: 25607
+        published: "25607"
         protocol: tcp
-      - target: 25572
-        published: "25572"
+      - target: 25608
+        published: "25608"
         protocol: tcp
-      - target: 25573
-        published: "25573"
+      - target: 25609
+        published: "25609"
         protocol: tcp
-      - target: 25574
-        published: "25574"
+      - target: 25610
+        published: "25610"
         protocol: tcp
-      - target: 19132
-        published: "19132"
+      - target: 25611
+        published: "25611"
+        protocol: tcp
+      - target: 25612
+        published: "25612"
+        protocol: tcp
+      - target: 25613
+        published: "25613"
+        protocol: tcp
+      - target: 25614
+        published: "25614"
+        protocol: tcp
+      - target: 25615
+        published: "25615"
+        protocol: tcp
+      - target: 25616
+        published: "25616"
+        protocol: tcp
+      - target: 25617
+        published: "25617"
+        protocol: tcp
+      - target: 25618
+        published: "25618"
+        protocol: tcp
+      - target: 25619
+        published: "25619"
+        protocol: tcp
+      - target: 25620
+        published: "25620"
+        protocol: tcp
+      - target: 25621
+        published: "25621"
+        protocol: tcp
+      - target: 25622
+        published: "25622"
+        protocol: tcp
+      - target: 25623
+        published: "25623"
+        protocol: tcp
+      - target: 25624
+        published: "25624"
+        protocol: tcp
+      - target: 25625
+        published: "25625"
+        protocol: tcp
+      - target: 25626
+        published: "25626"
+        protocol: tcp
+      - target: 25627
+        published: "25627"
+        protocol: tcp
+      - target: 25628
+        published: "25628"
+        protocol: tcp
+      - target: 25629
+        published: "25629"
+        protocol: tcp
+      - target: 25630
+        published: "25630"
+        protocol: tcp
+      - target: 25631
+        published: "25631"
+        protocol: tcp
+      - target: 25632
+        published: "25632"
+        protocol: tcp
+      - target: 25633
+        published: "25633"
+        protocol: tcp
+      - target: 25634
+        published: "25634"
+        protocol: tcp
+      - target: 25635
+        published: "25635"
+        protocol: tcp
+      - target: 25636
+        published: "25636"
+        protocol: tcp
+      - target: 25637
+        published: "25637"
+        protocol: tcp
+      - target: 25638
+        published: "25638"
+        protocol: tcp
+      - target: 25639
+        published: "25639"
+        protocol: tcp
+      - target: 25640
+        published: "25640"
+        protocol: tcp
+      - target: 25641
+        published: "25641"
+        protocol: tcp
+      - target: 25642
+        published: "25642"
+        protocol: tcp
+      - target: 25643
+        published: "25643"
+        protocol: tcp
+      - target: 25644
+        published: "25644"
+        protocol: tcp
+      - target: 25645
+        published: "25645"
+        protocol: tcp
+      - target: 25646
+        published: "25646"
+        protocol: tcp
+      - target: 25647
+        published: "25647"
+        protocol: tcp
+      - target: 25648
+        published: "25648"
+        protocol: tcp
+      - target: 25649
+        published: "25649"
+        protocol: tcp
+      - target: 25650
+        published: "25650"
+        protocol: tcp
+      - target: 19233
+        published: "19233"
         protocol: udp
-      - target: 19132
-        published: "19132"
+      - target: 19233
+        published: "19233"
         protocol: tcp
-      - target: 19133
-        published: "19133"
+      - target: 19234
+        published: "19234"
         protocol: udp
-      - target: 19133
-        published: "19133"
+      - target: 19234
+        published: "19234"
         protocol: tcp
-      - target: 19134
-        published: "19134"
+      - target: 19235
+        published: "19235"
         protocol: udp
-      - target: 19134
-        published: "19134"
+      - target: 19235
+        published: "19235"
         protocol: tcp
-      - target: 19135
-        published: "19135"
+      - target: 19236
+        published: "19236"
         protocol: udp
-      - target: 19135
-        published: "19135"
+      - target: 19236
+        published: "19236"
         protocol: tcp
-      - target: 19136
-        published: "19136"
+      - target: 19237
+        published: "19237"
         protocol: udp
-      - target: 19136
-        published: "19136"
+      - target: 19237
+        published: "19237"
         protocol: tcp
-      - target: 19137
-        published: "19137"
+      - target: 19238
+        published: "19238"
         protocol: udp
-      - target: 19137
-        published: "19137"
+      - target: 19238
+        published: "19238"
         protocol: tcp
-      - target: 19138
-        published: "19138"
+      - target: 19239
+        published: "19239"
         protocol: udp
-      - target: 19138
-        published: "19138"
+      - target: 19239
+        published: "19239"
         protocol: tcp
-      - target: 19139
-        published: "19139"
+      - target: 19240
+        published: "19240"
         protocol: udp
-      - target: 19139
-        published: "19139"
+      - target: 19240
+        published: "19240"
         protocol: tcp
-      - target: 19140
-        published: "19140"
+      - target: 19241
+        published: "19241"
         protocol: udp
-      - target: 19140
-        published: "19140"
+      - target: 19241
+        published: "19241"
         protocol: tcp
-      - target: 19141
-        published: "19141"
+      - target: 19242
+        published: "19242"
         protocol: udp
-      - target: 19141
-        published: "19141"
+      - target: 19242
+        published: "19242"
         protocol: tcp
-      - target: 19142
-        published: "19142"
+      - target: 19243
+        published: "19243"
         protocol: udp
-      - target: 19142
-        published: "19142"
+      - target: 19243
+        published: "19243"
         protocol: tcp
-      - target: 19143
-        published: "19143"
+      - target: 19244
+        published: "19244"
         protocol: udp
-      - target: 19143
-        published: "19143"
+      - target: 19244
+        published: "19244"
         protocol: tcp
-      - target: 19144
-        published: "19144"
+      - target: 19245
+        published: "19245"
         protocol: udp
-      - target: 19144
-        published: "19144"
+      - target: 19245
+        published: "19245"
         protocol: tcp
-      - target: 19145
-        published: "19145"
+      - target: 19246
+        published: "19246"
         protocol: udp
-      - target: 19145
-        published: "19145"
+      - target: 19246
+        published: "19246"
         protocol: tcp
-      - target: 19146
-        published: "19146"
+      - target: 19247
+        published: "19247"
         protocol: udp
-      - target: 19146
-        published: "19146"
+      - target: 19247
+        published: "19247"
         protocol: tcp
-      - target: 19147
-        published: "19147"
+      - target: 19248
+        published: "19248"
         protocol: udp
-      - target: 19147
-        published: "19147"
+      - target: 19248
+        published: "19248"
         protocol: tcp
-      - target: 19148
-        published: "19148"
+      - target: 19249
+        published: "19249"
         protocol: udp
-      - target: 19148
-        published: "19148"
+      - target: 19249
+        published: "19249"
         protocol: tcp
-      - target: 19149
-        published: "19149"
+      - target: 19250
+        published: "19250"
         protocol: udp
-      - target: 19149
-        published: "19149"
+      - target: 19250
+        published: "19250"
         protocol: tcp
-      - target: 19150
-        published: "19150"
+      - target: 19251
+        published: "19251"
         protocol: udp
-      - target: 19150
-        published: "19150"
+      - target: 19251
+        published: "19251"
         protocol: tcp
-      - target: 19151
-        published: "19151"
+      - target: 19252
+        published: "19252"
         protocol: udp
-      - target: 19151
-        published: "19151"
+      - target: 19252
+        published: "19252"
         protocol: tcp
-      - target: 8100
-        published: "8100"
+      - target: 19253
+        published: "19253"
+        protocol: udp
+      - target: 19253
+        published: "19253"
         protocol: tcp
-      - target: 8101
-        published: "8101"
+      - target: 19254
+        published: "19254"
+        protocol: udp
+      - target: 19254
+        published: "19254"
         protocol: tcp
-      - target: 8102
-        published: "8102"
+      - target: 19255
+        published: "19255"
+        protocol: udp
+      - target: 19255
+        published: "19255"
         protocol: tcp
-      - target: 8103
-        published: "8103"
+      - target: 19256
+        published: "19256"
+        protocol: udp
+      - target: 19256
+        published: "19256"
         protocol: tcp
-      - target: 8104
-        published: "8104"
+      - target: 19257
+        published: "19257"
+        protocol: udp
+      - target: 19257
+        published: "19257"
         protocol: tcp
-      - target: 8105
-        published: "8105"
+      - target: 19258
+        published: "19258"
+        protocol: udp
+      - target: 19258
+        published: "19258"
+        protocol: tcp
+      - target: 19259
+        published: "19259"
+        protocol: udp
+      - target: 19259
+        published: "19259"
+        protocol: tcp
+      - target: 19260
+        published: "19260"
+        protocol: udp
+      - target: 19260
+        published: "19260"
+        protocol: tcp
+      - target: 19261
+        published: "19261"
+        protocol: udp
+      - target: 19261
+        published: "19261"
+        protocol: tcp
+      - target: 19262
+        published: "19262"
+        protocol: udp
+      - target: 19262
+        published: "19262"
+        protocol: tcp
+      - target: 19263
+        published: "19263"
+        protocol: udp
+      - target: 19263
+        published: "19263"
+        protocol: tcp
+      - target: 19264
+        published: "19264"
+        protocol: udp
+      - target: 19264
+        published: "19264"
+        protocol: tcp
+      - target: 19265
+        published: "19265"
+        protocol: udp
+      - target: 19265
+        published: "19265"
+        protocol: tcp
+      - target: 19266
+        published: "19266"
+        protocol: udp
+      - target: 19266
+        published: "19266"
+        protocol: tcp
+      - target: 19267
+        published: "19267"
+        protocol: udp
+      - target: 19267
+        published: "19267"
+        protocol: tcp
+      - target: 19268
+        published: "19268"
+        protocol: udp
+      - target: 19268
+        published: "19268"
+        protocol: tcp
+      - target: 19269
+        published: "19269"
+        protocol: udp
+      - target: 19269
+        published: "19269"
+        protocol: tcp
+      - target: 19270
+        published: "19270"
+        protocol: udp
+      - target: 19270
+        published: "19270"
+        protocol: tcp
+      - target: 19271
+        published: "19271"
+        protocol: udp
+      - target: 19271
+        published: "19271"
+        protocol: tcp
+      - target: 19272
+        published: "19272"
+        protocol: udp
+      - target: 19272
+        published: "19272"
+        protocol: tcp
+      - target: 19273
+        published: "19273"
+        protocol: udp
+      - target: 19273
+        published: "19273"
+        protocol: tcp
+      - target: 19274
+        published: "19274"
+        protocol: udp
+      - target: 19274
+        published: "19274"
+        protocol: tcp
+      - target: 19275
+        published: "19275"
+        protocol: udp
+      - target: 19275
+        published: "19275"
+        protocol: tcp
+      - target: 19276
+        published: "19276"
+        protocol: udp
+      - target: 19276
+        published: "19276"
+        protocol: tcp
+      - target: 19277
+        published: "19277"
+        protocol: udp
+      - target: 19277
+        published: "19277"
+        protocol: tcp
+      - target: 19278
+        published: "19278"
+        protocol: udp
+      - target: 19278
+        published: "19278"
+        protocol: tcp
+      - target: 19279
+        published: "19279"
+        protocol: udp
+      - target: 19279
+        published: "19279"
+        protocol: tcp
+      - target: 19280
+        published: "19280"
+        protocol: udp
+      - target: 19280
+        published: "19280"
+        protocol: tcp
+      - target: 19281
+        published: "19281"
+        protocol: udp
+      - target: 19281
+        published: "19281"
+        protocol: tcp
+      - target: 19282
+        published: "19282"
+        protocol: udp
+      - target: 19282
+        published: "19282"
+        protocol: tcp
+      - target: 8151
+        published: "8151"
+        protocol: tcp
+      - target: 8152
+        published: "8152"
+        protocol: tcp
+      - target: 8153
+        published: "8153"
+        protocol: tcp
+      - target: 8154
+        published: "8154"
+        protocol: tcp
+      - target: 8155
+        published: "8155"
+        protocol: tcp
+      - target: 8156
+        published: "8156"
         protocol: tcp
     volumes:
       - type: bind
@@ -189,9 +490,9 @@ services:
     environment:
       RUSTY_HTTPS: "on"
       TZ: UTC
-      RUSTY_JAVA_PORTS: "25565-25574"
-      RUSTY_BEDROCK_PORTS: "19132-19151"
-      RUSTY_EXTRA_PORTS: "8100-8105"
+      RUSTY_JAVA_PORTS: "25601-25650"
+      RUSTY_BEDROCK_PORTS: "19233-19282"
+      RUSTY_EXTRA_PORTS: "8151-8156"
     stop_grace_period: 90s
     x-casaos:
       ports:
