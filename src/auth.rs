@@ -139,7 +139,7 @@ pub fn permission_for(method: &str, path: &str) -> Option<&'static str> {
         (Some("files"), _) => "files",
         (Some("backups"), _) => "backups",
         (Some("schedules"), true) => "schedule",
-        (Some("properties" | "beta-apis"), true) => "config",
+        (Some("properties" | "beta-apis" | "waterdog"), true) => "config",
         (Some("players"), true) => "players",
         (Some("addons"), true) => "addons",
         (Some("reinstall" | "install-upload" | "cancel"), _) => "update",
@@ -180,7 +180,12 @@ pub struct PublicUser {
     permissions: Vec<String>,
     two_factor: bool,
     api_keys: usize,
+    /// True when this user still has to read and accept the disclaimer.
+    disclaimer_needed: bool,
 }
+
+/// Raise this when the disclaimer's text changes, so everyone sees it again.
+pub const DISCLAIMER_VERSION: u32 = 1;
 
 impl From<&User> for PublicUser {
     fn from(u: &User) -> Self {
@@ -193,6 +198,7 @@ impl From<&User> for PublicUser {
             permissions: if u.role == Role::Admin { crate::store::all_permissions() } else { u.permissions.clone() },
             two_factor: u.totp_secret.is_some(),
             api_keys: u.api_keys.len(),
+            disclaimer_needed: u.disclaimer < DISCLAIMER_VERSION,
         }
     }
 }
@@ -272,6 +278,7 @@ pub async fn setup(State(st): State<AppState>, Json(c): Json<Credentials>) -> Ap
     valid_password(&c.password)?;
     let hash = hash_password(&c.password)?;
     let user = User {
+        disclaimer: 0,
         id: uuid::Uuid::new_v4().to_string(),
         username,
         password_hash: hash,
@@ -366,6 +373,19 @@ pub async fn me(user: AuthUser) -> Json<PublicUser> {
     Json(PublicUser::from(&user.0))
 }
 
+/// The user accepted the first-time disclaimer.
+pub async fn accept_disclaimer(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<PublicUser>> {
+    let id = user.0.id.clone();
+    st.store.write(|d| {
+        if let Some(u) = d.users.iter_mut().find(|u| u.id == id) {
+            u.disclaimer = DISCLAIMER_VERSION;
+        }
+    })?;
+    crate::events::audit(&st, &user.0.username, "Accepted the disclaimer", "", "");
+    let u = st.store.read(|d| d.users.iter().find(|u| u.id == id).cloned()).ok_or_else(AppError::unauthorized)?;
+    Ok(Json(PublicUser::from(&u)))
+}
+
 #[derive(Deserialize)]
 pub struct PasswordChange {
     current: String,
@@ -412,6 +432,7 @@ pub async fn create_user(State(st): State<AppState>, user: AuthUser, Json(n): Js
     let username = valid_username(&n.username)?;
     valid_password(&n.password)?;
     let new = User {
+        disclaimer: 0,
         id: uuid::Uuid::new_v4().to_string(),
         username: username.clone(),
         password_hash: hash_password(&n.password)?,

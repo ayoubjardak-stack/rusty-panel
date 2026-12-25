@@ -13,6 +13,7 @@ mod flavors;
 mod install;
 mod java;
 mod nbt;
+mod poggit;
 mod proxy;
 mod runtime;
 mod store;
@@ -110,6 +111,7 @@ pub fn router(state: AppState) -> Router {
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
         .route("/me/password", post(auth::change_password))
+        .route("/me/disclaimer", post(auth::accept_disclaimer))
         .route("/users", get(auth::list_users).post(auth::create_user))
         .route("/users/{id}", put(auth::update_user).delete(auth::delete_user))
         .route("/system", get(api::system))
@@ -141,6 +143,7 @@ pub fn router(state: AppState) -> Router {
         .route("/servers/{id}/command", post(api::command))
         .route("/servers/{id}/reinstall", post(api::reinstall))
         .route("/servers/{id}/beta-apis", get(api::beta_apis).post(api::enable_beta_apis))
+        .route("/servers/{id}/waterdog", get(api::waterdog_settings).put(api::save_waterdog_settings))
         .route("/servers/{id}/install-upload", post(api::install_upload))
         .route("/servers/{id}/cancel", post(api::cancel_install))
         .route("/servers/{id}/console", get(api::console_ws))

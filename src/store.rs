@@ -44,6 +44,9 @@ pub struct ApiKey {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct User {
+    /// The version of the first-time disclaimer this user accepted (0 = not yet).
+    #[serde(default)]
+    pub disclaimer: u32,
     pub id: String,
     pub username: String,
     pub password_hash: String,
@@ -406,6 +409,7 @@ mod tests {
         let s = Store::open(&p).unwrap();
         s.write(|d| {
             d.users.push(User {
+                disclaimer: 0,
                 id: "u1".into(),
                 username: "ayub".into(),
                 password_hash: "x".into(),

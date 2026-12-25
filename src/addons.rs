@@ -634,7 +634,9 @@ pub async fn sources(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
                 out.push(json!({ "id": "modrinth", "label": "Modrinth", "ready": true, "kinds": kinds }));
             }
         }
-        Edition::Bedrock if cfg.flavor == "betteraltay" => {}
+        Edition::Bedrock if cfg.flavor == "betteraltay" => {
+            out.push(json!({ "id": "poggit", "label": "Poggit", "ready": true, "kinds": [{ "id": "plugin", "label": "Plugins for BetterAltay" }] }));
+        }
         Edition::Bedrock => {
             out.push(json!({ "id": "catalog", "label": "Rusty Panel catalog", "ready": true, "kinds": [{ "id": "addon", "label": "Add-ons" }] }));
             out.push(json!({ "id": "vatonage", "label": "Vatonage", "ready": true, "external": true, "kinds": [{ "id": "addon", "label": "Add-ons and modpacks" }] }));
@@ -665,6 +667,9 @@ pub async fn search(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
     let cfg = st.server(&id)?;
     if q.source == "curseforge" {
         return Ok(Json(crate::curseforge::search(&st, &cfg, &q.q, &q.kind, q.offset).await?));
+    }
+    if q.source == "poggit" {
+        return Ok(Json(crate::poggit::search(&st.http, &q.q, q.offset).await?));
     }
     if q.source == "cloudburst" {
         return Ok(Json(crate::proxy::search_plugins(&st.http, &q.q, q.offset).await?));
@@ -707,6 +712,17 @@ pub async fn install(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
     let cfg = st.server(&id)?;
     let dir = st.server_dir(&id);
     let rt = st.manager.get(&cfg);
+    if b.source == "poggit" {
+        if cfg.flavor != "betteraltay" {
+            return Err(AppError::bad("Poggit plugins are for BetterAltay servers"));
+        }
+        let (name, bytes) = crate::poggit::download(&st.http, &b.id).await?;
+        let target = dir.join("plugins");
+        std::fs::create_dir_all(&target)?;
+        std::fs::write(target.join(&name), &bytes)?;
+        rt.push(format!("[Rusty Panel] Installed {name} from Poggit. Restart the server to load it."));
+        return Ok(Json(json!({ "installed": [name], "hint": "Restart the server to load it." })));
+    }
     if b.source == "curseforge" {
         let (bytes, name) = crate::curseforge::download(&st, &cfg, &b.id, &b.kind).await?;
         let d = dir.clone();

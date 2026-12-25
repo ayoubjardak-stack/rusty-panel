@@ -35,6 +35,7 @@ fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
         "proxy_servers": cfg.proxy_servers,
         "proxy_everyone_server": cfg.proxy_everyone_server,
         "behind_proxy": behind_proxy(st, &cfg.id),
+        "port_open": port_open(cfg),
         "backup_exclude": cfg.backup_exclude, "backup_compress": cfg.backup_compress, "backup_before_update": cfg.backup_before_update,
         "java_version": cfg.java_version, "java_auto": crate::java::auto(cfg), "java_system": crate::java::system_major(),
         "flavor_label": crate::flavors::get(&cfg.flavor).or_else(|| crate::flavors::get_bedrock(&cfg.flavor)).map(|f| f.label).unwrap_or(if cfg.edition == Edition::Bedrock { "Bedrock" } else { "Custom" }),
@@ -122,8 +123,8 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
         n.edition = Edition::Java;
     }
     let port_edition = if flavor == "waterdogpe" { Edition::Bedrock } else { n.edition };
-    if !n.accept_eula {
-        return Err(AppError::bad("You need to accept the Minecraft EULA to run a server"));
+    if needs_eula(&flavor) && !n.accept_eula {
+        return Err(AppError::bad("You need to accept the Minecraft EULA to run this server, because it runs Mojang's server software"));
     }
     let port = n.port.unwrap_or_else(|| free_port(&st, port_edition));
     check_port(&st, port, None)?;
@@ -434,6 +435,42 @@ pub async fn command(State(st): State<AppState>, user: AuthUser, Path(id): Path<
     rt.send_command(&c.command).await.map_err(AppError::bad)?;
     crate::events::audit(&st, &user.0.username, "Sent a command", &id, c.command.trim());
     Ok(Json(json!({ "ok": true })))
+}
+
+/// WaterdogPE: its own settings from config.yml.
+pub async fn waterdog_settings(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let cfg = st.server(&id)?;
+    if cfg.flavor != "waterdogpe" {
+        return Err(AppError::bad("These are WaterdogPE settings"));
+    }
+    let path = st.server_dir(&id).join("config.yml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    Ok(Json(json!({ "exists": path.exists(), "settings": crate::proxy::read_settings(&text) })))
+}
+
+pub async fn save_waterdog_settings(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(s): Json<crate::proxy::WaterdogSettings>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let cfg = st.server(&id)?;
+    if cfg.flavor != "waterdogpe" {
+        return Err(AppError::bad("These are WaterdogPE settings"));
+    }
+    if s.motd.chars().count() > 120 || s.sub_motd.chars().count() > 120 || s.name.chars().count() > 60 {
+        return Err(AppError::bad("Keep the messages under 120 characters and the name under 60"));
+    }
+    if s.max_players == 0 || s.max_players > 10000 {
+        return Err(AppError::bad("Max players must be from 1 to 10000"));
+    }
+    let dir = st.server_dir(&id);
+    let path = dir.join("config.yml");
+    if !path.exists() {
+        let backends: Vec<(String, u16)> = st.store.read(|d| cfg.proxy_servers.iter().filter_map(|x| d.servers.iter().find(|v| &v.id == x).map(|v| (v.name.clone(), v.port))).collect());
+        crate::proxy::prepare_waterdog(&dir, cfg.port, &backends, cfg.proxy_everyone_server)?;
+    }
+    let text = std::fs::read_to_string(&path)?;
+    std::fs::write(&path, crate::proxy::write_settings(&text, &s))?;
+    crate::events::audit(&st, &user.0.username, "Changed WaterdogPE settings", &id, "");
+    Ok(Json(json!({ "exists": true, "settings": crate::proxy::read_settings(&std::fs::read_to_string(&path)?) })))
 }
 
 fn level_dat(st: &AppState, id: &str) -> std::path::PathBuf {
@@ -1434,6 +1471,19 @@ pub async fn clone_server(State(st): State<AppState>, user: AuthUser, Path(id): 
 }
 
 /// The names of the WaterdogPE proxies that have this server behind them.
+/// Server types that run Mojang's own server code, so the Minecraft EULA applies.
+/// Pumpkin, BetterAltay, Velocity and WaterdogPE are written by others.
+pub fn needs_eula(flavor: &str) -> bool {
+    !matches!(flavor, "pumpkin" | "betteraltay" | "velocity" | "waterdogpe")
+}
+
 pub fn behind_proxy(st: &AppState, id: &str) -> Vec<String> {
     st.store.read(|d| d.servers.iter().filter(|p| p.flavor == "waterdogpe" && p.proxy_servers.iter().any(|x| x == id)).map(|p| p.name.clone()).collect())
+}
+
+/// Is the server's port inside the range Docker opens? None when the panel doesn't know the range.
+fn port_open(cfg: &ServerConfig) -> Option<bool> {
+    let two = crate::flavors::bedrock_ports(cfg.edition, &cfg.flavor);
+    let (a, b) = open_ports(if two { Edition::Bedrock } else { Edition::Java })?;
+    Some(cfg.port >= a && cfg.port <= b && (!two || cfg.port < b))
 }

@@ -191,6 +191,80 @@ pub fn prepare_waterdog(dir: &Path, port: u16, backends: &[(String, u16)], every
     std::fs::write(path, text)
 }
 
+// ---------- WaterdogPE's own settings, shown in Config ----------
+
+fn unquote(v: &str) -> String {
+    let v = v.trim();
+    if v.len() >= 2 && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\''))) {
+        let inner = &v[1..v.len() - 1];
+        if v.starts_with('"') { inner.replace("\\\"", "\"").replace("\\\\", "\\") } else { inner.replace("''", "'") }
+    } else {
+        v.to_string()
+    }
+}
+
+/// A YAML string in double quotes, on one line.
+fn quoted(s: &str) -> String {
+    let one_line: String = s.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+    format!("\"{}\"", one_line.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn get_nested(lines: &[String], section: &str, key: &str) -> Option<String> {
+    let (s, e) = top_block(lines, section)?;
+    let want = format!("{key}:");
+    (s + 1..e).find(|&i| indent_of(&lines[i]) == 2 && lines[i].trim_start().starts_with(&want)).map(|i| unquote(lines[i].trim_start()[want.len()..].trim()))
+}
+
+fn get_top(lines: &[String], key: &str) -> Option<String> {
+    let want = format!("{key}:");
+    lines.iter().find(|l| l.starts_with(&want)).map(|l| unquote(l[want.len()..].trim()))
+}
+
+fn set_top(lines: &mut Vec<String>, key: &str, value: &str) {
+    let want = format!("{key}:");
+    match lines.iter().position(|l| l.starts_with(&want)) {
+        Some(i) => lines[i] = format!("{key}: {value}"),
+        None => lines.push(format!("{key}: {value}")),
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, PartialEq)]
+pub struct WaterdogSettings {
+    pub motd: String,
+    pub sub_motd: String,
+    pub name: String,
+    pub max_players: u32,
+    pub online_mode: bool,
+}
+
+impl Default for WaterdogSettings {
+    fn default() -> Self {
+        WaterdogSettings { motd: "§bWaterdog§3PE".into(), sub_motd: "WaterdogPE Proxy".into(), name: "WaterdogPE".into(), max_players: 20, online_mode: true }
+    }
+}
+
+pub fn read_settings(text: &str) -> WaterdogSettings {
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    let d = WaterdogSettings::default();
+    WaterdogSettings {
+        motd: get_nested(&lines, "listener", "motd").unwrap_or(d.motd),
+        sub_motd: get_nested(&lines, "listener", "sub_motd").unwrap_or(d.sub_motd),
+        name: get_nested(&lines, "listener", "name").unwrap_or(d.name),
+        max_players: get_nested(&lines, "listener", "max_players").and_then(|v| v.parse().ok()).unwrap_or(d.max_players),
+        online_mode: get_top(&lines, "online_mode").map(|v| v != "false").unwrap_or(d.online_mode),
+    }
+}
+
+pub fn write_settings(text: &str, s: &WaterdogSettings) -> String {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    set_nested(&mut lines, "listener", "motd", &quoted(&s.motd));
+    set_nested(&mut lines, "listener", "sub_motd", &quoted(&s.sub_motd));
+    set_nested(&mut lines, "listener", "name", &quoted(&s.name));
+    set_nested(&mut lines, "listener", "max_players", &s.max_players.to_string());
+    set_top(&mut lines, "online_mode", if s.online_mode { "true" } else { "false" });
+    lines.join("\n") + "\n"
+}
+
 // ---------- WaterdogPE plugins from CloudburstMC ----------
 
 fn cloudburst() -> String {
@@ -344,6 +418,20 @@ mod tests {
         // No servers picked: the servers list is left as it is.
         let keep = update_config(wd, 19150, None, true);
         assert!(keep.contains("  survival:\n    address: 127.0.0.1:19134"));
+    }
+
+    #[test]
+    fn settings_read_and_write() {
+        let wd = "listener:\n  host: 0.0.0.0:19150\n  motd: §bWaterdog§3PE\n  sub_motd: WaterdogPE Proxy\n  max_players: 20\nservers: {}\nonline_mode: true\nenable_debug: false\n";
+        let s = read_settings(wd);
+        assert_eq!(s, WaterdogSettings::default());
+        let new = WaterdogSettings { motd: "§aAyub's \"Network\"".into(), sub_motd: "Lobby".into(), name: "Ayub".into(), max_players: 50, online_mode: false };
+        let out = write_settings(wd, &new);
+        assert!(out.contains("  motd: \"§aAyub's \\\"Network\\\"\"\n"), "{out}");
+        assert!(out.contains("  max_players: 50") && out.contains("online_mode: false") && out.contains("enable_debug: false") && out.contains("  host: 0.0.0.0:19150"), "{out}");
+        assert_eq!(read_settings(&out), new);
+        let multi = WaterdogSettings { motd: "a\nb".into(), ..WaterdogSettings::default() };
+        assert!(write_settings(wd, &multi).contains("  motd: \"ab\""));
     }
 
     #[test]
