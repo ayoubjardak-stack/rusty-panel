@@ -318,7 +318,7 @@ pub async fn install_java(http: &reqwest::Client, flavor: &str, version: &str, d
     } else {
         crate::flavors::install(http, flavor, version, dir, rt).await?
     };
-    if flavor == "pumpkin" || flavor == "velocity" {
+    if flavor == "pumpkin" || flavor == "velocity" || flavor == "waterdogpe" {
         return Ok(exact);
     }
     if !dir.join("server.properties").exists() {

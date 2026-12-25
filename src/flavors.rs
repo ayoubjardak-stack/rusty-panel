@@ -50,12 +50,28 @@ pub const JAVA: &[Flavor] = &[
     Flavor { id: "custom", label: "Custom jar", group: "Other", addons: Addons::Plugins, note: "Upload any server jar yourself in Update Center." },
 ];
 
+/// Server types for Bedrock players. WaterdogPE runs on Java but serves Bedrock players.
+pub const BEDROCK: &[Flavor] = &[
+    Flavor { id: "bedrock", label: "Bedrock Dedicated Server", group: "Game servers", addons: Addons::None, note: "Mojang's own Bedrock server. Add-ons, texture packs and worlds from the store." },
+    Flavor { id: "betteraltay", label: "BetterAltay", group: "Game servers", addons: Addons::None, note: "A Bedrock server written in PHP (a PocketMine-MP fork) that runs PocketMine plugins. It follows Minecraft updates a little after Mojang. Put .phar plugins in the plugins folder in Files." },
+    Flavor { id: "waterdogpe", label: "WaterdogPE (proxy)", group: "Proxy", addons: Addons::None, note: "Joins several Bedrock servers behind one address. Players join the proxy and switch servers with /server. Pick the servers behind it in its Config." },
+];
+
 pub fn get(id: &str) -> Option<&'static Flavor> {
     JAVA.iter().find(|f| f.id == id)
 }
 
+pub fn get_bedrock(id: &str) -> Option<&'static Flavor> {
+    BEDROCK.iter().find(|f| f.id == id)
+}
+
+/// Servers that Bedrock players join on a UDP port and the one after it.
+pub fn bedrock_ports(edition: crate::store::Edition, flavor: &str) -> bool {
+    edition == crate::store::Edition::Bedrock || flavor == "waterdogpe"
+}
+
 pub fn addons(flavor: &str) -> Addons {
-    if flavor == "bedrock" {
+    if matches!(flavor, "bedrock" | "betteraltay" | "waterdogpe") {
         return Addons::None;
     }
     get(flavor).map(|f| f.addons).unwrap_or(Addons::Plugins)
@@ -154,6 +170,7 @@ pub async fn versions(http: &reqwest::Client, flavor: &str) -> Result<Vec<String
             mcs
         }
         "pumpkin" => vec!["latest".into(), "nightly".into()],
+        "waterdogpe" | "betteraltay" => vec!["latest".into()],
         _ => vec![],
     })
 }
@@ -386,6 +403,14 @@ pub async fn install(http: &reqwest::Client, flavor: &str, version: &str, dir: &
             let n = name.clone();
             tokio::task::spawn_blocking(move || unpack_pumpkin(&tmp, &n, &d)).await??;
             Ok(if version == "nightly" { "nightly".into() } else { release["tag_name"].as_str().unwrap_or("latest").to_string() })
+        }
+        "waterdogpe" => {
+            let release = get_json(http, &format!("{}/repos/WaterdogPE/WaterdogPE/releases/latest", github_api())).await?;
+            let url = release_asset(&release, |n| n == "Waterdog.jar").ok_or("WaterdogPE's newest release has no Waterdog.jar")?;
+            let tag = release["tag_name"].as_str().unwrap_or("latest").to_string();
+            rt.push(format!("[Rusty Panel] Downloading WaterdogPE {tag}..."));
+            download_file(http, &url, &dir.join("server.jar"), rt).await?;
+            Ok(tag)
         }
         other => Err(format!("Rusty Panel can't download '{other}' servers").into()),
     }
@@ -703,4 +728,52 @@ mod tests {
         unpack_pumpkin(&tgz, "pumpkin-linux.tar.gz", dir.path()).unwrap();
         assert_eq!(std::fs::read(pumpkin_exe(dir.path())).unwrap(), b"BIN2");
     }
+}
+
+/// The download link of a release asset whose name fits.
+pub fn release_asset(release: &Value, fits: impl Fn(&str) -> bool) -> Option<String> {
+    release["assets"].as_array()?.iter().find(|a| a["name"].as_str().map(&fits).unwrap_or(false))?["browser_download_url"].as_str().map(String::from)
+}
+
+/// Installs BetterAltay: BetterAltay.phar and, the first time, the PHP it needs. Returns the version.
+pub async fn install_betteraltay(http: &reqwest::Client, dir: &Path, port: u16, rt: &Runtime) -> Result<String> {
+    std::fs::create_dir_all(dir)?;
+    let release = get_json(http, &format!("{}/repos/BetterAltayBedrock/BetterAltay/releases/latest", github_api())).await?;
+    let phar = release_asset(&release, |n| n == "BetterAltay.phar").ok_or("BetterAltay's newest release has no BetterAltay.phar")?;
+    let tag = release["tag_name"].as_str().unwrap_or("latest").trim_start_matches('v').to_string();
+    rt.push(format!("[Rusty Panel] Downloading BetterAltay {tag}..."));
+    download_file(http, &phar, &dir.join("BetterAltay.phar"), rt).await?;
+    if !dir.join("bin/php7/bin/php").exists() {
+        let php = get_json(http, &format!("{}/repos/BetterAltayBedrock/PHP-Binaries/releases/tags/pm3-php-8.2-latest", github_api())).await?;
+        let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+        let url = release_asset(&php, |n| n.contains("Linux") && n.contains(arch) && n.ends_with(".tar.gz")).ok_or("BetterAltay's PHP download for Linux wasn't found")?;
+        rt.push("[Rusty Panel] Downloading the PHP that BetterAltay runs on (only the first time)...");
+        let tmp = dir.join("php-download.tar.gz");
+        download_file(http, &url, &tmp, rt).await?;
+        let d = dir.to_path_buf();
+        let t = tmp.clone();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let f = std::fs::File::open(&t)?;
+            let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+            ar.set_preserve_permissions(true);
+            for entry in ar.entries()? {
+                let mut e = entry?;
+                // unpack_in refuses paths that leave the folder.
+                e.unpack_in(&d)?;
+            }
+            Ok(())
+        })
+        .await??;
+        let _ = std::fs::remove_file(&tmp);
+        if !dir.join("bin/php7/bin/php").exists() {
+            return Err("The PHP download didn't have bin/php7/bin/php in it".into());
+        }
+        rt.push("[Rusty Panel] PHP is ready.");
+    }
+    let props = dir.join("server.properties");
+    crate::runtime::set_properties(&props, &[("server-port", port.to_string())])?;
+    if crate::runtime::property(&props, "motd").is_none() {
+        crate::runtime::set_properties(&props, &[("motd", "A Rusty Panel server".into())])?;
+    }
+    Ok(tag)
 }

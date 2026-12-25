@@ -32,9 +32,12 @@ fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
         "addons": crate::flavors::addons(&cfg.flavor),
         "public_ip": cfg.public_ip,
         "bedrock_port": cfg.bedrock_port,
+        "proxy_servers": cfg.proxy_servers,
+        "proxy_everyone_server": cfg.proxy_everyone_server,
+        "behind_proxy": behind_proxy(st, &cfg.id),
         "backup_exclude": cfg.backup_exclude, "backup_compress": cfg.backup_compress, "backup_before_update": cfg.backup_before_update,
         "java_version": cfg.java_version, "java_auto": crate::java::auto(cfg), "java_system": crate::java::system_major(),
-        "flavor_label": crate::flavors::get(&cfg.flavor).map(|f| f.label).unwrap_or(if cfg.edition == Edition::Bedrock { "Bedrock" } else { "Custom" }),
+        "flavor_label": crate::flavors::get(&cfg.flavor).or_else(|| crate::flavors::get_bedrock(&cfg.flavor)).map(|f| f.label).unwrap_or(if cfg.edition == Edition::Bedrock { "Bedrock" } else { "Custom" }),
     })
 }
 
@@ -70,7 +73,7 @@ fn check_port(st: &AppState, port: u16, except: Option<&str>) -> ApiResult<()> {
     let clash = st.store.read(|d| {
         d.servers
             .iter()
-            .find(|s| Some(s.id.as_str()) != except && (s.port == port || (s.edition == Edition::Bedrock && s.port as u32 + 1 == port as u32) || (s.bedrock_port > 0 && s.bedrock_port == port)))
+            .find(|s| Some(s.id.as_str()) != except && (s.port == port || (crate::flavors::bedrock_ports(s.edition, &s.flavor) && s.port as u32 + 1 == port as u32) || (s.bedrock_port > 0 && s.bedrock_port == port)))
             .map(|s| s.name.clone())
     });
     match clash {
@@ -86,7 +89,7 @@ pub fn free_port(st: &AppState, edition: Edition) -> u16 {
         d.servers
             .iter()
             .flat_map(|s| {
-                let mut v = if s.edition == Edition::Bedrock { vec![s.port, s.port.saturating_add(1)] } else { vec![s.port] };
+                let mut v = if crate::flavors::bedrock_ports(s.edition, &s.flavor) { vec![s.port, s.port.saturating_add(1)] } else { vec![s.port] };
                 if s.bedrock_port > 0 {
                     v.push(s.bedrock_port);
                 }
@@ -108,15 +111,21 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
     let flavor = n.flavor.to_lowercase();
     let ok = match n.edition {
         Edition::Java => crate::flavors::get(&flavor).is_some(),
-        Edition::Bedrock => flavor == "bedrock",
+        Edition::Bedrock => crate::flavors::get_bedrock(&flavor).is_some(),
     };
     if !ok {
         return Err(AppError::bad("Pick a server type from the list"));
     }
+    // WaterdogPE runs on Java, but players join it like a Bedrock server.
+    let mut n = n;
+    if flavor == "waterdogpe" {
+        n.edition = Edition::Java;
+    }
+    let port_edition = if flavor == "waterdogpe" { Edition::Bedrock } else { n.edition };
     if !n.accept_eula {
         return Err(AppError::bad("You need to accept the Minecraft EULA to run a server"));
     }
-    let port = n.port.unwrap_or_else(|| free_port(&st, n.edition));
+    let port = n.port.unwrap_or_else(|| free_port(&st, port_edition));
     check_port(&st, port, None)?;
     // Java + Bedrock servers also get a Bedrock port.
     let bedrock_port = if n.edition == Edition::Java && crate::flavors::takes_bedrock(&flavor) {
@@ -139,9 +148,13 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
     );
     let mut cfg = cfg;
     cfg.bedrock_port = bedrock_port;
+    if flavor == "waterdogpe" {
+        // WaterdogPE shuts down with "end".
+        cfg.stop_command = "end".into();
+    }
     let dir = st.server_dir(&cfg.id);
     std::fs::create_dir_all(&dir)?;
-    if cfg.edition == Edition::Java && flavor != "pumpkin" && flavor != "velocity" {
+    if cfg.edition == Edition::Java && flavor != "pumpkin" && flavor != "velocity" && flavor != "waterdogpe" {
         std::fs::write(dir.join("eula.txt"), "# Accepted in Rusty Panel (https://aka.ms/MinecraftEULA)\neula=true\n")?;
         set_properties(&dir.join("server.properties"), &[("server-port", port.to_string())])?;
     }
@@ -173,6 +186,7 @@ pub fn start_install(st: &AppState, cfg: ServerConfig, version: String) {
         }
         let result = match cfg.edition {
             Edition::Java => install::install_java(&st.http, &cfg.flavor, &version, &dir, cfg.port, &rt).await,
+            Edition::Bedrock if cfg.flavor == "betteraltay" => crate::flavors::install_betteraltay(&st.http, &dir, cfg.port, &rt).await,
             Edition::Bedrock => install::install_bedrock(&st.http, &dir, cfg.port, &rt).await,
         };
         match result {
@@ -220,12 +234,24 @@ pub struct ServerUpdate {
     backup_before_update: Option<bool>,
     public_ip: Option<String>,
     bedrock_port: Option<u16>,
+    proxy_servers: Option<Vec<String>>,
+    proxy_everyone_server: Option<bool>,
 }
 
 pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(u): Json<ServerUpdate>) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
     if let Some(p) = u.port {
         check_port(&st, p, Some(&id))?;
+    }
+    if let Some(list) = &u.proxy_servers {
+        let cfg = st.server(&id)?;
+        if cfg.flavor != "waterdogpe" {
+            return Err(AppError::bad("Only a WaterdogPE proxy has servers behind it"));
+        }
+        let bad = st.store.read(|d| list.iter().find(|x| *x == &id || !d.servers.iter().any(|s| &s.id == *x && s.edition == Edition::Bedrock)).cloned());
+        if bad.is_some() {
+            return Err(AppError::bad("Pick Bedrock servers from the list"));
+        }
     }
     if let Some(p) = u.bedrock_port.filter(|p| *p > 0) {
         check_port(&st, p, Some(&id))?;
@@ -324,6 +350,18 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
             if crate::flavors::takes_bedrock(&s.flavor) && p > 0 {
                 s.bedrock_port = p;
             }
+        }
+        if let Some(list) = &u.proxy_servers {
+            let mut l: Vec<String> = Vec::new();
+            for x in list {
+                if !l.contains(x) {
+                    l.push(x.clone());
+                }
+            }
+            s.proxy_servers = l;
+        }
+        if let Some(v) = u.proxy_everyone_server {
+            s.proxy_everyone_server = v;
         }
         Ok(s.clone())
     })??;
@@ -672,7 +710,7 @@ pub async fn put_properties(State(st): State<AppState>, user: AuthUser, Path(id)
 }
 
 pub async fn flavors(_user: AuthUser) -> Json<Value> {
-    Json(json!({ "java": crate::flavors::JAVA }))
+    Json(json!({ "java": crate::flavors::JAVA, "bedrock": crate::flavors::BEDROCK }))
 }
 
 pub async fn versions(State(st): State<AppState>, _user: AuthUser, Path(flavor): Path<String>) -> ApiResult<Json<Value>> {
@@ -1393,4 +1431,9 @@ pub async fn clone_server(State(st): State<AppState>, user: AuthUser, Path(id): 
     st.store.write(|d| d.servers.push(cfg.clone()))?;
     st.manager.get(&cfg).push(format!("[Rusty Panel] Copied {n} files from {} onto port {}.", src.name, cfg.port));
     Ok(Json(server_json(&st, &cfg)))
+}
+
+/// The names of the WaterdogPE proxies that have this server behind them.
+pub fn behind_proxy(st: &AppState, id: &str) -> Vec<String> {
+    st.store.read(|d| d.servers.iter().filter(|p| p.flavor == "waterdogpe" && p.proxy_servers.iter().any(|x| x == id)).map(|p| p.name.clone()).collect())
 }

@@ -59,7 +59,7 @@ pub fn wanted(cfg: &ServerConfig) -> Option<u32> {
 /// What "auto" picks for this server.
 pub fn auto(cfg: &ServerConfig) -> Option<u32> {
     match cfg.flavor.as_str() {
-        "pumpkin" | "bedrock" => None,
+        "pumpkin" | "bedrock" | "betteraltay" | "waterdogpe" => None,
         "velocity" => Some(21),
         _ => needed_for_minecraft(&cfg.version),
     }

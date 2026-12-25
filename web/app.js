@@ -196,6 +196,48 @@ function phIcon(name, cls) {
   return `<div class="${cls}" style="--ph-h:${h % 360}">${esc(letters)}</div>`;
 }
 
+// WaterdogPE: which Bedrock servers are behind the proxy, and who may use /server.
+async function drawProxyOptions(s) {
+  const box = $("#proxy-opts"); if (!box) return;
+  const all = (await api("GET", "/servers")).filter((x) => x.edition === "bedrock");
+  const picked = (s.proxy_servers || []).filter((id) => all.some((x) => x.id === id));
+  const order = [...picked, ...all.filter((x) => !picked.includes(x.id)).map((x) => x.id)];
+  const byId = Object.fromEntries(all.map((x) => [x.id, x]));
+  box.innerHTML = `<h2>Servers behind this proxy</h2>
+    <p class="muted small" style="margin:0 0 10px">Tick the Bedrock servers players can reach through this proxy. Players join the first one (your lobby), and move with <span class="mono">/server name</span>. Use the arrows to change the order.</p>
+    ${all.length ? `<div class="addon-list" id="px-list">${order.map((id, i) => { const x = byId[id]; return `<label class="addon-row" data-id="${esc(id)}">
+      <input type="checkbox" class="sel" ${picked.includes(id) ? "checked" : ""}>
+      ${phIcon(x.name, "addon-icon ph")}
+      <div class="addon-main"><div class="addon-name">${esc(x.name)} <span class="muted small mono">/server ${esc(proxyName(x.name))}</span></div>
+        <div class="addon-desc">${esc(x.flavor_label)}, port ${x.port}</div></div>
+      <button type="button" class="btn-sm btn-quiet" data-up title="Move up">&#8593;</button><button type="button" class="btn-sm btn-quiet" data-down title="Move down">&#8595;</button></label>`; }).join("")}</div>`
+      : `<div class="empty">No Bedrock servers yet. Make a Bedrock or BetterAltay server first.</div>`}
+    <label class="switch-row" style="margin-top:12px"><input type="checkbox" id="px-all" ${s.proxy_everyone_server ? "checked" : ""}><span class="switch"></span>Everyone can use /server to switch</label>
+    <p class="muted small" style="margin:6px 0 10px">Behind the proxy, the proxy checks Xbox sign-ins, so Rusty Panel turns that check off on the servers you tick, at their next start, and back on if you untick them. Players should join through the proxy only, so don't forward those servers' own ports on your router.</p>
+    <button class="btn-primary" id="px-save">Save</button> <span class="muted small">Restart the proxy and the servers you changed afterwards.</span>`;
+  const list = $("#px-list");
+  if (list) {
+    list.onclick = (e) => {
+      const b = e.target.closest("[data-up],[data-down]"); if (!b) return;
+      e.preventDefault();
+      const row = b.closest(".addon-row");
+      if (b.hasAttribute("data-up") && row.previousElementSibling) row.parentNode.insertBefore(row, row.previousElementSibling);
+      if (b.hasAttribute("data-down") && row.nextElementSibling) row.parentNode.insertBefore(row.nextElementSibling, row);
+    };
+  }
+  $("#px-save").onclick = async () => {
+    const ids = list ? [...list.querySelectorAll(".addon-row")].filter((r) => r.querySelector(".sel").checked).map((r) => r.dataset.id) : [];
+    const r = await run(() => api("PUT", `/servers/${s.id}`, { proxy_servers: ids, proxy_everyone_server: $("#px-all").checked }), "Saved. Restart the proxy to use it.");
+    if (r) { Object.assign(s, r); drawProxyOptions(s); }
+  };
+}
+
+// The name WaterdogPE knows a server by, as Rusty Panel writes it in config.yml.
+function proxyName(name) {
+  const out = String(name || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return out || "server";
+}
+
 // Bedrock world options: Beta APIs, which can only be turned on.
 async function drawWorldOptions(s) {
   const box = $("#world-opts"); if (!box) return;
@@ -367,28 +409,38 @@ async function createServerModal() {
       <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary" id="cs-go">Create</button></div>
     </form>`);
   const f = $("#cs", m);
-  const [{ java: flavors }, sys] = await Promise.all([api("GET", "/flavors"), api("GET", "/system").catch(() => ({}))]);
+  const [{ java: javaFlavors, bedrock: bedrockFlavors = [{ id: "bedrock", label: "Bedrock Dedicated Server", group: "Game servers", note: "" }] }, sys] = await Promise.all([api("GET", "/flavors"), api("GET", "/system").catch(() => ({}))]);
   const open = (sys && sys.ports) || {};
   const span = (r) => String(r).replace("-", " to ");
-  const groups = [...new Set(flavors.map((x) => x.group))];
-  f.flavor.innerHTML = groups.map((g) => `<optgroup label="${esc(g)}">${flavors.filter((x) => x.group === g).map((x) => `<option value="${x.id}">${esc(x.label)}</option>`).join("")}</optgroup>`).join("");
-  f.flavor.value = "paper";
+  let flavors = javaFlavors;
+  let shownEdition = "";
+  const fillFlavors = () => {
+    const ed = f.edition.value;
+    if (ed === shownEdition) return;
+    shownEdition = ed;
+    flavors = ed === "java" ? javaFlavors : bedrockFlavors;
+    const groups = [...new Set(flavors.map((x) => x.group))];
+    f.flavor.innerHTML = groups.map((g) => `<optgroup label="${esc(g)}">${flavors.filter((x) => x.group === g).map((x) => `<option value="${x.id}">${esc(x.label)}</option>`).join("")}</optgroup>`).join("");
+    f.flavor.value = ed === "java" ? "paper" : "bedrock";
+  };
+  fillFlavors();
   let loadId = 0;
   const loadVersions = async () => {
+    fillFlavors();
     const edition = f.edition.value;
-    const fl = flavors.find((x) => x.id === f.flavor.value);
-    $("#flavor-wrap", m).style.display = edition === "java" ? "" : "none";
-    $("#mem-wrap", m).style.display = edition === "java" && fl.id !== "pumpkin" ? "" : "none";
-    $("#flavor-note", m).style.display = edition === "java" ? "" : "none";
+    const fl = flavors.find((x) => x.id === f.flavor.value) || flavors[0];
+    $("#flavor-wrap", m).style.display = "";
+    $("#mem-wrap", m).style.display = (edition === "java" && fl.id !== "pumpkin") || fl.id === "waterdogpe" ? "" : "none";
+    $("#flavor-note", m).style.display = fl.note ? "" : "none";
     $("#flavor-note", m).className = "note small" + (fl.id === "pumpkin" ? " warn" : "");
     $("#flavor-note", m).textContent = fl.note;
     $("#port-note", m).innerHTML = edition === "java"
       ? (["crossplay", "pumpkin"].includes(fl.id) ? "Java players join on the port above (TCP). Rusty Panel also gives it a Bedrock port (UDP) for Bedrock players." : "Java servers use TCP ports.") + (open.java ? ` Docker opens ports ${esc(span(open.java))} for you, so pick one in there.` : "")
-      : "Bedrock servers use UDP ports (the port and the one after it)." + (open.bedrock ? ` Docker opens ports ${esc(span(open.bedrock))} for you, so pick one in there.` : "");
-    const flavor = edition === "java" ? fl.id : "bedrock";
+      : (fl.id === "waterdogpe" ? "Players join the proxy on this UDP port, and it uses the next port for newer Bedrock versions." : "Bedrock servers use UDP ports (the port and the one after it).") + (open.bedrock ? ` Docker opens ports ${esc(span(open.bedrock))} for you, so pick one in there.` : "");
+    const flavor = fl.id;
     const my = ++loadId;
     f.version.innerHTML = flavor === "pumpkin" ? `<option value="latest">Latest release</option><option value="nightly">Nightly build</option>` : `<option value="latest">Latest</option>`;
-    if (["custom", "bedrock", "pumpkin"].includes(flavor)) return;
+    if (["custom", "bedrock", "pumpkin", "betteraltay", "waterdogpe"].includes(flavor)) return;
     f.version.disabled = true;
     try {
       const v = await api("GET", "/versions/" + flavor);
@@ -402,7 +454,7 @@ async function createServerModal() {
   f.onsubmit = async (e) => {
     e.preventDefault();
     const edition = f.edition.value;
-    const body = { name: f.name.value, edition, flavor: edition === "java" ? f.flavor.value : "bedrock", version: f.version.value,
+    const body = { name: f.name.value, edition, flavor: f.flavor.value || (edition === "java" ? "paper" : "bedrock"), version: f.version.value,
       memory_mb: Number(f.memory_mb.value) || 2048, accept_eula: f.accept_eula.checked };
     if (f.port.value) body.port = Number(f.port.value);
     $("#cs-go", m).disabled = true;
@@ -420,7 +472,9 @@ function joinBox(s) {
   const javaAddr = (host) => `<span class="mono">${esc(host)}${s.port === 25565 ? "" : ":" + s.port}</span>`;
   const bedAddr = (host, port) => `<span class="mono">${esc(host)}</span>, port <span class="mono">${port}</span>`;
   const rows = [];
-  if (s.edition === "java") rows.push({ who: "Java players", where: "Multiplayer, then Add Server", here: javaAddr("localhost"), lan: lan ? javaAddr(lan) : `${ip} with :${s.port}`, port: s.port, proto: "TCP" });
+  const proxy = s.flavor === "waterdogpe";
+  if (proxy) rows.push({ who: "Bedrock players", where: "Play, then Servers, then Add Server", here: bedAddr("localhost", s.port), lan: bedAddr(ip, s.port), port: `${s.port} and ${s.port + 1}`, proto: "UDP and TCP" });
+  if (s.edition === "java" && !proxy) rows.push({ who: "Java players", where: "Multiplayer, then Add Server", here: javaAddr("localhost"), lan: lan ? javaAddr(lan) : `${ip} with :${s.port}`, port: s.port, proto: "TCP" });
   if (s.edition === "bedrock") rows.push({ who: "Bedrock players", where: "Play, then Servers, then Add Server", here: bedAddr("localhost", s.port), lan: bedAddr(ip, s.port), port: s.port, proto: "UDP and TCP" });
   if (s.bedrock_port) rows.push({ who: "Bedrock players", where: "Play, then Servers, then Add Server", here: bedAddr("localhost", s.bedrock_port), lan: bedAddr(ip, s.bedrock_port), port: s.bedrock_port, proto: "UDP" });
   return `<h2>How to join</h2>
@@ -431,6 +485,7 @@ function joinBox(s) {
       <div><span class="muted small">Friends far away</span><div class="small">Forward port ${r.port} (${r.proto}) on your router to this PC, then they use your public IP.</div></div>
     </div>`).join("")}
     ${lan ? "" : `<p class="muted small" style="margin:8px 0 0">To find your PC's IP, open Command Prompt on this PC, type <span class="mono">ipconfig</span>, and use the IPv4 Address.</p>`}
+    ${s.behind_proxy && s.behind_proxy.length ? `<p class="small" style="margin:8px 0 0"><b>This server is behind ${esc(s.behind_proxy.join(", "))}.</b> Players should join through the proxy. The proxy checks Xbox sign-ins, so this server trusts it: anyone who can reach this server's own port could join with any name, so don't forward this port on your router.</p>` : ""}
     <p class="muted small" style="margin:6px 0 0">If Rusty Panel runs on another computer, like a CasaOS box, use its address, not localhost. Its Docker container must also publish this port.</p>
     <p class="muted small" style="margin:6px 0 0">The server must say Online first. If Crafty or another server on this PC uses the same port, Minecraft can reach the wrong one: change the port in Config and restart.</p>`;
 }
@@ -670,6 +725,20 @@ async function tabBackups(s) {
 async function tabAddons(s) {
   const java = s.edition === "java";
   const { sources } = await api("GET", `/servers/${s.id}/addons/sources`);
+  if (!sources.length && s.flavor === "betteraltay") {
+    $("#tab").innerHTML = `<div class="card"><div class="card-head"><h2>Plugins</h2>
+      <label class="btn btn-sm" style="margin:0">Upload .phar plugin<input type="file" id="a-up" multiple hidden accept=".phar"></label></div>
+      <div class="note small">BetterAltay runs PocketMine plugins made for its API (API 3), as .phar files. Upload them here and restart the server.</div>
+      <div id="installed"><div class="spinner"></div></div></div>`;
+    const draw = async () => {
+      const r = await api("GET", `/servers/${s.id}/addons/installed`);
+      $("#installed").innerHTML = r.items.length ? `<div class="addon-list">${r.items.map((i) => `<div class="addon-row">${phIcon(i.name, "addon-icon ph")}<div class="addon-main"><div class="addon-name">${esc(i.name)}</div><div class="addon-desc mono">${esc(i.file)}</div></div><button type="button" class="btn-sm btn-quiet" data-rm="${esc(i.id)}">Remove</button></div>`).join("")}</div>` : `<div class="empty">No plugins yet.</div>`;
+      $$("[data-rm]").forEach((b) => (b.onclick = async () => { if (await confirmBox("Remove this plugin?", "It's taken off the server. Restart the server afterwards.", "Remove")) { await run(() => api("POST", `/servers/${s.id}/addons/remove`, { ids: [b.dataset.rm] }), "Removed"); draw(); } }));
+    };
+    $("#a-up").onchange = async (e) => { const fd = new FormData(); for (const file of e.target.files) fd.append("file", file, file.name); await run(() => api("POST", `/servers/${s.id}/addons/upload`, fd), "Uploaded. Restart the server to load it."); draw(); };
+    draw();
+    return;
+  }
   if (!sources.length) {
     $("#tab").innerHTML = `<div class="card"><h2>Add-on store</h2><div class="note">${s.flavor === "pumpkin"
       ? "Pumpkin can't run Java plugins or mods from the store yet. Its own plugins go in the plugins folder in Files."
@@ -700,6 +769,7 @@ async function tabAddons(s) {
   };
   $$(".subtabs button").forEach((b) => (b.onclick = () => showView(b.dataset.view)));
   const notes = {
+    cloudburst: `<div class="note small">From <a href="https://cloudburstmc.org/resources/categories/waterdogpe-plugins.32/" target="_blank" rel="noopener">CloudburstMC</a>, the WaterdogPE plugin list. <b>Open</b> takes you to its page: download the .jar there, then use <b>Upload</b> in Installed and restart the proxy.</div>`,
     vatonage: `<div class="note small">From <a href="https://vatonage.com" target="_blank" rel="noopener">Vatonage</a>. <b>Open</b> takes you to its page: download the add-on there, then use <b>Upload</b> in Installed. Some are paid Marketplace packs.</div>`,
     modrinth: s.flavor === "vanilla"
       ? `<div class="note">Vanilla servers can't run plugins. Data packs work, or switch to a Paper server for plugins.</div>`
@@ -711,7 +781,7 @@ async function tabAddons(s) {
     const src = sources.find((x) => x.id === f.source.value);
     f.kind.innerHTML = src.kinds.map((k) => `<option value="${k.id}">${esc(k.label)}</option>`).join("");
     f.kind.style.display = src.kinds.length > 1 ? "" : "none";
-    f.q.placeholder = src.id === "modrinth" ? (s.addons === "mods" ? "Search mods, like Sodium or JEI" : "Search plugins, like WorldEdit or EssentialsX") : src.id === "catalog" ? "Search the catalog" : src.id === "vatonage" ? "Search Vatonage, like backpacks or create" : "Search CurseForge";
+    f.q.placeholder = src.id === "modrinth" ? (s.addons === "mods" ? "Search mods, like Sodium or JEI" : "Search plugins, like WorldEdit or EssentialsX") : src.id === "catalog" ? "Search the catalog" : src.id === "vatonage" ? "Search Vatonage, like backpacks or create" : src.id === "cloudburst" ? "Search WaterdogPE plugins, like maintenance" : "Search CurseForge";
     $("#source-note").innerHTML = src.ready ? notes[src.id] || ""
       : `<div class="note warn">CurseForge is off. ${isAdmin() ? `Add a key or a proxy in <a href="#/settings">Panel settings</a>.` : "Ask an admin to turn it on in Panel settings."}</div>`;
     $("#results").innerHTML = ""; $("#more").innerHTML = "";
@@ -797,16 +867,16 @@ async function tabUpdate(s) {
   $("#tab").innerHTML = `
     <div class="card"><h2>Installed</h2>
       <div class="kv"><div><span>Edition</span>${esc(s.edition)}</div><div><span>Type</span>${esc(s.flavor_label)}</div><div><span>Version</span>${esc(s.flavor === "custom" ? "your own jar" : s.version)}</div></div></div>
-    ${canDownload ? `<div class="card"><h2>${java ? "Change version" : "Get the newest Bedrock server"}</h2>
+    ${canDownload ? `<div class="card"><h2>${s.flavor === "waterdogpe" ? "Get the newest WaterdogPE" : s.flavor === "betteraltay" ? "Get the newest BetterAltay" : java ? "Change version" : "Get the newest Bedrock server"}</h2>
       <p class="muted small">Rusty Panel downloads the server for you. Worlds and settings stay. Stop the server and make a backup first.${java ? " Going back to an older version can break a world." : ""}</p>
       <div class="row">${versions.length ? `<select id="upd-v" style="width:auto"><option value="latest">Latest</option>${versions.slice(0, 120).map((v) => `<option ${v === s.version ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>` : ""}
       <button class="btn-yellow" id="upd">${java ? "Install this version" : "Download and install latest"}</button></div></div>` : ""}
-    <div class="card"><h2>Upload server files yourself</h2>
+    ${s.flavor === "betteraltay" ? "" : `<div class="card"><h2>Upload server files yourself</h2>
       <p class="muted small">${java
         ? (s.flavor === "pumpkin" ? "Pumpkin is a program, not a jar, so it can only be installed with the button above." : "Upload a server .jar you trust. It's saved as server.jar.")
         : `If the download doesn't work, get the <b>Ubuntu (Linux)</b> server zip from <a href="https://www.minecraft.net/en-us/download/server/bedrock" target="_blank" rel="noopener">minecraft.net</a> and upload it here. Your worlds, server.properties, allowlist and permissions are kept.`}</p>
       <label class="btn btn-primary" style="margin:0">Choose ${java ? ".jar" : ".zip"} file<input type="file" id="upd-file" hidden accept="${java ? ".jar" : ".zip"}"></label>
-      <span class="muted small" id="upd-msg"></span></div>`;
+      <span class="muted small" id="upd-msg"></span></div>`}`;
   if ($("#upd")) $("#upd").onclick = async () => {
     const v = $("#upd-v") ? $("#upd-v").value : "latest";
     const num = (x) => String(x).split(".").map((n) => parseInt(n, 10) || 0);
@@ -818,7 +888,7 @@ async function tabUpdate(s) {
       : "The server software is replaced. Worlds and settings stay." + crossNote, "Install", down))) return;
     if (await run(() => api("POST", `/servers/${s.id}/reinstall`, { version: v }), "Installing. Watch the Terminal tab.")) location.hash = `#/server/${s.id}/terminal`;
   };
-  $("#upd-file").onchange = async (e) => {
+  if ($("#upd-file")) $("#upd-file").onchange = async (e) => {
     const file = e.target.files[0]; if (!file) return;
     const fd = new FormData(); fd.append("file", file, file.name);
     $("#upd-msg").textContent = "Uploading " + file.name + "...";
@@ -831,7 +901,7 @@ async function tabUpdate(s) {
 async function tabConfig(s) {
   const java = s.edition === "java";
   const props = (await api("GET", `/servers/${s.id}/properties`)).properties;
-  const usesProps = !["pumpkin", "velocity"].includes(s.flavor);
+  const usesProps = !["pumpkin", "velocity", "waterdogpe"].includes(s.flavor);
   const toggle = (name, label, on) => `<label class="switch-row"><input type="checkbox" name="${name}" ${on ? "checked" : ""}><span class="switch"></span>${esc(label)}</label>`;
   const field = (name, label, help, value, attrs = "") => `<label><span><b>${esc(label)}</b> &nbsp;${esc(help)}</span><input name="${name}" value="${esc(value)}" ${attrs}></label>`;
   $("#tab").innerHTML = `
@@ -865,16 +935,18 @@ async function tabConfig(s) {
       ${toggle("show_on_status", "Show on public status page", s.show_on_status)}
       <div class="row" style="margin-top:12px"><button class="btn-primary">Save</button> <span class="muted small">Changes apply at the next start. The public status page is at <a href="#/status">#/status</a>.</span></div>
       </form></div>
-    ${java ? "" : `<div class="card" id="world-opts"><h2>World options</h2><div class="muted small">Loading...</div></div>`}
+    ${s.flavor === "bedrock" ? `<div class="card" id="world-opts"><h2>World options</h2><div class="muted small">Loading...</div></div>` : ""}
+    ${s.flavor === "waterdogpe" ? `<div class="card" id="proxy-opts"><h2>Servers behind this proxy</h2><div class="muted small">Loading...</div></div>` : ""}
     ${usesProps ? `<div class="card"><div class="card-head"><h2>server.properties</h2><div class="row"><button class="btn-sm" id="p-add">Add setting</button><button class="btn-primary btn-sm" id="p-save">Save</button></div></div>
       ${props.length ? "" : `<div class="muted small">The server writes this file the first time it starts.</div>`}
       <div class="table-wrap"><table><tbody id="props">${props.map(([k, v]) => propRow(k, v)).join("")}</tbody></table></div></div>`
-      : `<div class="card"><h2>Settings file</h2><p class="muted small">${s.flavor === "pumpkin" ? "Pumpkin keeps its settings in pumpkin.toml" : "Velocity keeps its settings in velocity.toml"}. Open it in Files to change it. Rusty Panel sets the port for you.</p></div>`}
+      : `<div class="card"><h2>Settings file</h2><p class="muted small">${s.flavor === "pumpkin" ? "Pumpkin keeps its settings in pumpkin.toml" : s.flavor === "waterdogpe" ? "WaterdogPE keeps its settings in config.yml" : "Velocity keeps its settings in velocity.toml"}. Open it in Files to change it. Rusty Panel sets the port for you${s.flavor === "waterdogpe" ? ", and the servers behind the proxy when you pick them above" : ""}.</p></div>`}
     ${isAdmin() ? `<div class="card" style="border-color:rgba(224,85,97,.4)"><h2>Delete server</h2>
       <p class="muted small">Deletes the server and its files. Backups are kept unless you tick the box.</p>
       <label class="check"><input type="checkbox" id="del-b"> <span style="margin:0;color:var(--text)">Also delete its backups</span></label>
       <button class="btn-red" id="del">Delete this server</button></div>` : ""}`;
-  if (!java) drawWorldOptions(s);
+  if (s.flavor === "bedrock") drawWorldOptions(s);
+  if (s.flavor === "waterdogpe") drawProxyOptions(s);
   if ($("#cfg").java_version) $("#cfg").java_version.value = s.java_version || "auto";
   $("#cfg").onsubmit = async (e) => {
     e.preventDefault();

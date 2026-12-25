@@ -139,6 +139,12 @@ pub struct ServerConfig {
     /// Bedrock: Beta APIs turned on for the world. It can only be turned on.
     #[serde(default)]
     pub beta_apis: bool,
+    /// WaterdogPE: the Bedrock servers behind this proxy, by id. Players join the first one.
+    #[serde(default)]
+    pub proxy_servers: Vec<String>,
+    /// WaterdogPE: everyone may use /server to switch servers.
+    #[serde(default = "yes")]
+    pub proxy_everyone_server: bool,
 }
 
 fn default_java() -> String {
@@ -223,6 +229,8 @@ impl ServerConfig {
             public_ip: String::new(),
             bedrock_port: 0,
             beta_apis: false,
+            proxy_servers: Vec::new(),
+            proxy_everyone_server: true,
         }
     }
 

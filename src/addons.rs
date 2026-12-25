@@ -625,18 +625,22 @@ pub async fn sources(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
     let cf_kinds: Vec<Value> = crate::curseforge::kinds_for(&cfg).iter().map(|(k, label, _)| json!({ "id": k, "label": label })).collect();
     let mut out = Vec::new();
     match cfg.edition {
+        Edition::Java if cfg.flavor == "waterdogpe" => {
+            out.push(json!({ "id": "cloudburst", "label": "CloudburstMC", "ready": true, "external": true, "kinds": [{ "id": "plugin", "label": "WaterdogPE plugins" }] }));
+        }
         Edition::Java => {
             let kinds: Vec<Value> = java_kinds(&cfg.flavor).into_iter().map(|(k, l)| json!({ "id": k, "label": l })).collect();
             if !kinds.is_empty() {
                 out.push(json!({ "id": "modrinth", "label": "Modrinth", "ready": true, "kinds": kinds }));
             }
         }
+        Edition::Bedrock if cfg.flavor == "betteraltay" => {}
         Edition::Bedrock => {
             out.push(json!({ "id": "catalog", "label": "Rusty Panel catalog", "ready": true, "kinds": [{ "id": "addon", "label": "Add-ons" }] }));
             out.push(json!({ "id": "vatonage", "label": "Vatonage", "ready": true, "external": true, "kinds": [{ "id": "addon", "label": "Add-ons and modpacks" }] }));
         }
     }
-    if !cf_kinds.is_empty() {
+    if !cf_kinds.is_empty() && cfg.flavor != "betteraltay" {
         let cf = json!({ "id": "curseforge", "label": "CurseForge", "ready": cf_ready, "proxy": cf_proxy, "kinds": cf_kinds });
         // Bedrock servers open the store on CurseForge; Java servers on Modrinth.
         if cfg.edition == Edition::Bedrock { out.insert(0, cf) } else { out.push(cf) }
@@ -661,6 +665,9 @@ pub async fn search(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
     let cfg = st.server(&id)?;
     if q.source == "curseforge" {
         return Ok(Json(crate::curseforge::search(&st, &cfg, &q.q, &q.kind, q.offset).await?));
+    }
+    if q.source == "cloudburst" {
+        return Ok(Json(crate::proxy::search_plugins(&st.http, &q.q, q.offset).await?));
     }
     if q.source == "vatonage" {
         return Ok(Json(crate::vatonage::search(&st.http, &q.q, q.offset).await?));
@@ -786,6 +793,15 @@ pub async fn upload(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
                     std::fs::copy(f, t.join(&fname))?;
                     names.push(fname);
                 }
+                Edition::Bedrock if cfg.flavor == "betteraltay" && lower.ends_with(".phar") => {
+                    let t = dir.join("plugins");
+                    std::fs::create_dir_all(&t)?;
+                    std::fs::copy(f, t.join(&fname))?;
+                    names.push(fname);
+                }
+                Edition::Bedrock if cfg.flavor == "betteraltay" => {
+                    return Err(AppError::bad("BetterAltay takes PocketMine plugins as .phar files"));
+                }
                 Edition::Bedrock if lower.ends_with(".mcaddon") || lower.ends_with(".mcpack") || lower.ends_with(".zip") => {
                     let bytes = std::fs::read(f)?;
                     let d = dir.clone();
@@ -809,6 +825,19 @@ pub async fn installed(State(st): State<AppState>, user: AuthUser, AxPath(id): A
     let cfg = st.server(&id)?;
     let dir = st.server_dir(&id);
     let items: Vec<Value> = match cfg.edition {
+        Edition::Bedrock if cfg.flavor == "betteraltay" => {
+            let mut v = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(dir.join("plugins")) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if n.ends_with(".phar") {
+                        let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                        v.push(json!({ "id": format!("phar:{n}"), "name": n.trim_end_matches(".phar").replace(['_', '-'], " "), "file": n, "kind": "plugin", "parts": ["Plugin"], "size": size }));
+                    }
+                }
+            }
+            v
+        }
         Edition::Java => {
             let mut v = Vec::new();
             for (kind, d) in [("plugin", dir.join("plugins")), ("mod", dir.join("mods")), ("datapack", java_target_dir(&dir, "datapack"))] {
@@ -873,6 +902,10 @@ pub async fn remove(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
                 let name = safe_file_name(name).ok_or_else(|| AppError::bad("Bad add-on id"))?;
                 let p = java_target_dir(&dir, if kind == "datapack" || kind == "mod" { kind } else { "plugin" }).join(name);
                 if p.is_dir() { std::fs::remove_dir_all(p)? } else { std::fs::remove_file(p).map_err(|_| AppError::not_found("Not installed"))? }
+            }
+            Edition::Bedrock if cfg.flavor == "betteraltay" => {
+                let name = one.strip_prefix("phar:").and_then(safe_file_name).filter(|n| n.ends_with(".phar")).ok_or_else(|| AppError::bad("Bad add-on id"))?;
+                std::fs::remove_file(dir.join("plugins").join(name)).map_err(|_| AppError::not_found("Not installed"))?;
             }
             Edition::Bedrock => {
                 for uuid in one.split(',').map(str::trim).filter(|u| !u.is_empty()) {

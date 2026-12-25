@@ -155,6 +155,13 @@ pub fn parse_player_line(line: &str, edition: Edition) -> Option<PlayerChange> {
             if let Some(n) = msg.strip_suffix(" left the game") {
                 return valid_name(n).map(PlayerChange::Left);
             }
+            // WaterdogPE: "[/1.2.3.4:5|Ayub] <-> Upstream has connected (...)"
+            if let Some((head, _)) = line.split_once("] <-> Upstream has connected") {
+                return valid_name(head.rsplit('|').next().unwrap_or("")).map(PlayerChange::Joined);
+            }
+            if let Some((head, _)) = line.split_once("] -> Upstream has disconnected") {
+                return valid_name(head.rsplit('|').next().unwrap_or("")).map(PlayerChange::Left);
+            }
             // "There are 2 of a max of 20 players online: Steve, Alex"
             if msg.starts_with("There are ") && msg.contains("players online:") {
                 let list = msg.split_once("players online:").map(|(_, l)| l).unwrap_or("");
@@ -164,6 +171,14 @@ pub fn parse_player_line(line: &str, edition: Edition) -> Option<PlayerChange> {
             None
         }
         Edition::Bedrock => {
+            // BetterAltay: "12:00:00 Server|INFO > Ayub joined the game"
+            let msg = line.rsplit_once(" > ").map(|(_, m)| m).unwrap_or(line).trim();
+            if let Some(n) = msg.strip_suffix(" joined the game") {
+                return valid_name(n).map(PlayerChange::Joined);
+            }
+            if let Some(n) = msg.strip_suffix(" left the game") {
+                return valid_name(n).map(PlayerChange::Left);
+            }
             if let Some((_, rest)) = line.split_once("Player connected: ") {
                 return valid_name(rest.split(',').next().unwrap_or("")).map(PlayerChange::Joined);
             }
@@ -315,6 +330,12 @@ pub fn split_command(line: &str) -> Vec<String> {
 /// The program and arguments Rusty Panel uses for this server type when no command is set.
 pub fn default_launch(cfg: &ServerConfig, dir: &Path) -> Result<Vec<String>, String> {
     match cfg.edition {
+        Edition::Bedrock if cfg.flavor == "betteraltay" => {
+            if !dir.join("BetterAltay.phar").exists() || !dir.join("bin/php7/bin/php").exists() {
+                return Err("The BetterAltay files are missing. Install them in Update Center.".into());
+            }
+            Ok(vec!["./bin/php7/bin/php".into(), "BetterAltay.phar".into(), "--no-wizard".into(), "--disable-ansi".into()])
+        }
         Edition::Bedrock => {
             let exe = if cfg!(windows) { "bedrock_server.exe" } else { "bedrock_server" };
             if !dir.join(exe).exists() {
@@ -394,6 +415,18 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
                 crate::flavors::set_pumpkin_bedrock(&dir.join("pumpkin.toml"), cfg.bedrock_port).map_err(|e| e.to_string())?;
             }
         }
+        (Edition::Java, "waterdogpe") => {
+            let backends: Vec<(String, u16)> = crate::STATE
+                .get()
+                .map(|st| st.store.read(|d| cfg.proxy_servers.iter().filter_map(|id| d.servers.iter().find(|s| &s.id == id).map(|s| (s.name.clone(), s.port))).collect()))
+                .unwrap_or_default();
+            crate::proxy::prepare_waterdog(dir, cfg.port, &backends, cfg.proxy_everyone_server).map_err(|e| format!("Couldn't write WaterdogPE's config.yml: {e}"))?;
+            if backends.is_empty() {
+                rt.push("[Rusty Panel] No servers are picked for this proxy yet. Pick them in Config, under Servers behind this proxy.");
+            } else {
+                rt.push(format!("[Rusty Panel] Servers behind this proxy: {}. Players join {} first.", backends.iter().map(|b| b.0.as_str()).collect::<Vec<_>>().join(", "), backends[0].0));
+            }
+        }
         (Edition::Java, "velocity") => {
             // Velocity writes velocity.toml on its first start; after that the panel keeps its port.
             if dir.join("velocity.toml").exists() {
@@ -405,7 +438,7 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
         _ => {
             let mut pairs = vec![("server-port", cfg.port.to_string())];
             let props = dir.join("server.properties");
-            if cfg.edition == Edition::Bedrock && cfg.beta_apis {
+            if cfg.edition == Edition::Bedrock && cfg.flavor == "bedrock" && cfg.beta_apis {
                 let dat = crate::addons::world_dir(dir).join("level.dat");
                 if dat.exists() {
                     match crate::nbt::enable_beta_apis(&dat) {
@@ -418,6 +451,23 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
                 }
             }
             if cfg.edition == Edition::Bedrock {
+                // Behind a WaterdogPE proxy, the proxy checks Xbox sign-ins and this server takes
+                // players from it. Turned back on when it's no longer behind a proxy.
+                let behind = crate::STATE.get().map(|st| !crate::api::behind_proxy(st, &cfg.id).is_empty()).unwrap_or(false);
+                let key = if cfg.flavor == "betteraltay" { "xbox-auth" } else { "online-mode" };
+                let (off, on) = if cfg.flavor == "betteraltay" { ("off", "on") } else { ("false", "true") };
+                let marker = dir.join(".rusty-proxy-auth");
+                if behind {
+                    pairs.push((key, off.to_string()));
+                    let _ = std::fs::write(&marker, "Rusty Panel turned off the Xbox sign-in check because a WaterdogPE proxy is in front of this server.\n");
+                    rt.push("[Rusty Panel] This server is behind a WaterdogPE proxy, so the proxy checks Xbox sign-ins and this server trusts it.");
+                } else if marker.exists() {
+                    pairs.push((key, on.to_string()));
+                    let _ = std::fs::remove_file(&marker);
+                    rt.push("[Rusty Panel] This server isn't behind a proxy any more, so it checks Xbox sign-ins itself again.");
+                }
+            }
+            if cfg.edition == Edition::Bedrock && cfg.flavor != "betteraltay" {
                 pairs.push(("server-portv6", (cfg.port as u32 + 1).min(65535).to_string()));
                 // Newer Bedrock servers (NetherNet) also use a UDP port setting of their own.
                 if property(&props, "server-udp-ports").is_some() {
@@ -458,7 +508,7 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
     let stderr = child.stderr.take().unwrap();
     let ready_markers: &[&str] = match cfg.edition {
         Edition::Java => &["Done (", "For help, type \"help\"", "Started server", "Server started", "Listening on", "listening on"],
-        Edition::Bedrock => &["Server started."],
+        Edition::Bedrock => &["Server started.", "Done ("],
     };
     let ready_markers: Vec<String> = ready_markers.iter().map(|s| s.to_string()).collect();
     let r1 = rt.clone();

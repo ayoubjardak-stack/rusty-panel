@@ -13,6 +13,7 @@ mod flavors;
 mod install;
 mod java;
 mod nbt;
+mod proxy;
 mod runtime;
 mod store;
 mod tls;
