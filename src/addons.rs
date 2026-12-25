@@ -1024,7 +1024,7 @@ mod tests {
 
     #[test]
     fn release_asset_prefers_mcaddon() {
-        let r = json!({"assets":[{"name":"source.zip","browser_download_url":"https://x/s.zip"},{"name":"VehiclesExpansion_V1.24.4.mcaddon","browser_download_url":"https://x/v.mcaddon"}]});
+        let r = json!({"assets":[{"name":"source.zip","browser_download_url":"https://x/s.zip"},{"name":"MyAddon_V1.2.mcaddon","browser_download_url":"https://x/v.mcaddon"}]});
         assert_eq!(pick_release_asset(&r).unwrap().0, "https://x/v.mcaddon");
     }
 }

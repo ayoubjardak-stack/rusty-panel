@@ -328,14 +328,14 @@ impl Default for Settings {
     }
 }
 
+/// The catalog starts empty: add your own GitHub repos in Panel settings.
 pub fn default_catalog() -> Vec<CatalogEntry> {
-    vec![
-        CatalogEntry {
-            name: "VehiclesExpansion".into(),
-            description: "Cars, planes, trains and more for Bedrock.".into(),
-            repo: "ayoubjardak-stack/Car-s".into(),
-        },
-    ]
+    Vec::new()
+}
+
+/// Older versions filled the catalog with a private repo. Take that entry out of saved settings.
+fn drop_old_default(c: &mut Vec<CatalogEntry>) {
+    c.retain(|e| !(e.repo.eq_ignore_ascii_case("ayoubjardak-stack/Car-s") && e.name == "VehiclesExpansion" && e.description == "Cars, planes, trains and more for Bedrock."));
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -357,7 +357,9 @@ impl Store {
     pub fn open(path: &Path) -> anyhow_lite::Result<Store> {
         let data = if path.exists() {
             let text = std::fs::read_to_string(path)?;
-            serde_json::from_str(&text)?
+            let mut d: Data = serde_json::from_str(&text)?;
+            drop_old_default(&mut d.settings.bedrock_catalog);
+            d
         } else {
             Data::default()
         };
@@ -423,6 +425,14 @@ mod tests {
         .unwrap();
         let s2 = Store::open(&p).unwrap();
         assert_eq!(s2.read(|d| d.users[0].username.clone()), "ayub");
-        assert_eq!(s2.read(|d| d.settings.bedrock_catalog.len()), 1);
+        assert_eq!(s2.read(|d| d.settings.bedrock_catalog.len()), 0);
+        // the old built-in private repo is taken out of saved settings, other entries stay
+        let mut c = vec![
+            CatalogEntry { name: "VehiclesExpansion".into(), description: "Cars, planes, trains and more for Bedrock.".into(), repo: "ayoubjardak-stack/Car-s".into() },
+            CatalogEntry { name: "Mine".into(), description: "".into(), repo: "me/mine".into() },
+        ];
+        drop_old_default(&mut c);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].repo, "me/mine");
     }
 }
