@@ -80,6 +80,12 @@ impl Inner {
     }
 }
 
+macro_rules! png {
+    ($path:literal) => {
+        get(|| async { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-cache")], &include_bytes!(concat!("../web/", $path))[..]).into_response() })
+    };
+}
+
 macro_rules! asset {
     ($path:literal, $mime:literal) => {
         get(|| async { ([(header::CONTENT_TYPE, $mime), (header::CACHE_CONTROL, "no-cache")], include_str!(concat!("../web/", $path))).into_response() })
@@ -173,6 +179,11 @@ pub fn router(state: AppState) -> Router {
         .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))
         .route("/style.css", asset!("style.css", "text/css; charset=utf-8"))
         .route("/logo.svg", asset!("logo.svg", "image/svg+xml"))
+        // A new name for the icon, so browsers drop the old cached tab icon.
+        .route("/rusty-panel-icon.svg", asset!("logo.svg", "image/svg+xml"))
+        .route("/icon-192.png", png!("icon-192.png"))
+        .route("/apple-touch-icon.png", png!("apple-touch-icon.png"))
+        .route("/favicon.ico", png!("icon-192.png"))
         .nest("/api", api)
         .route("/healthz", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024 * 1024))

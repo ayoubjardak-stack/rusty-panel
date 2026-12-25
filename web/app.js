@@ -29,7 +29,7 @@ function brandHtml() {
   const n = state.look.panel_name || "Rusty Panel";
   const parts = n.split(" ");
   const last = parts.length > 1 ? parts.pop() : "";
-  return `<img src="/logo.svg" alt=""><span>${esc(parts.join(" "))}${last ? ` <b>${esc(last)}</b>` : ""}</span>`;
+  return `<img src="/rusty-panel-icon.svg?v=2" alt=""><span>${esc(parts.join(" "))}${last ? ` <b>${esc(last)}</b>` : ""}</span>`;
 }
 async function loadLook() { try { applyLook(await api("GET", "/appearance", undefined, { quiet401: true })); } catch {} }
 
