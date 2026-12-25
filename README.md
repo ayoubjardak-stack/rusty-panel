@@ -63,7 +63,7 @@ It makes a `rusty-panel` folder in your home folder with a `docker-compose.yml` 
 
 The install line works on CasaOS too: open its terminal (or SSH into the box) and run it there.
 
-The easiest way is the Rusty Panel app store for CasaOS: in CasaOS open **App Store**, paste `https://rusty-panel.vercel.app/casaos-store.zip` in the box next to **Add**, then install Rusty Panel from it. It uses the same ports as the file below.
+The easiest way is the Rusty Panel app store for CasaOS: in CasaOS open **App Store**, paste `https://rusty-panel.vercel.app/casaos-store.zip` in the box next to **Add**, then install Rusty Panel from it. It uses the same ports as the file below. Its source is in [casaos-store/](casaos-store/).
 
 To add Rusty Panel as a custom app instead, use [casaos.yml](casaos.yml): in CasaOS open **App Store**, then **Custom Install**, then **Import**, and paste the file. CasaOS can turn a port range like 25500-25600 into one container port, so this file lists every port on its own line:
 

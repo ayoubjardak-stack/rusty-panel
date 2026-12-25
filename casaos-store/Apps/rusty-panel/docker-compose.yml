@@ -1,0 +1,542 @@
+name: rusty-panel
+services:
+  rusty-panel:
+    image: ayoubmcraft/rustypanel:latest
+    container_name: rusty-panel
+    restart: unless-stopped
+    platform: linux/amd64
+    ports:
+      - target: 8000
+        published: "8000"
+        protocol: tcp
+      - target: 25601
+        published: "25601"
+        protocol: tcp
+      - target: 25602
+        published: "25602"
+        protocol: tcp
+      - target: 25603
+        published: "25603"
+        protocol: tcp
+      - target: 25604
+        published: "25604"
+        protocol: tcp
+      - target: 25605
+        published: "25605"
+        protocol: tcp
+      - target: 25606
+        published: "25606"
+        protocol: tcp
+      - target: 25607
+        published: "25607"
+        protocol: tcp
+      - target: 25608
+        published: "25608"
+        protocol: tcp
+      - target: 25609
+        published: "25609"
+        protocol: tcp
+      - target: 25610
+        published: "25610"
+        protocol: tcp
+      - target: 25611
+        published: "25611"
+        protocol: tcp
+      - target: 25612
+        published: "25612"
+        protocol: tcp
+      - target: 25613
+        published: "25613"
+        protocol: tcp
+      - target: 25614
+        published: "25614"
+        protocol: tcp
+      - target: 25615
+        published: "25615"
+        protocol: tcp
+      - target: 25616
+        published: "25616"
+        protocol: tcp
+      - target: 25617
+        published: "25617"
+        protocol: tcp
+      - target: 25618
+        published: "25618"
+        protocol: tcp
+      - target: 25619
+        published: "25619"
+        protocol: tcp
+      - target: 25620
+        published: "25620"
+        protocol: tcp
+      - target: 25621
+        published: "25621"
+        protocol: tcp
+      - target: 25622
+        published: "25622"
+        protocol: tcp
+      - target: 25623
+        published: "25623"
+        protocol: tcp
+      - target: 25624
+        published: "25624"
+        protocol: tcp
+      - target: 25625
+        published: "25625"
+        protocol: tcp
+      - target: 25626
+        published: "25626"
+        protocol: tcp
+      - target: 25627
+        published: "25627"
+        protocol: tcp
+      - target: 25628
+        published: "25628"
+        protocol: tcp
+      - target: 25629
+        published: "25629"
+        protocol: tcp
+      - target: 25630
+        published: "25630"
+        protocol: tcp
+      - target: 25631
+        published: "25631"
+        protocol: tcp
+      - target: 25632
+        published: "25632"
+        protocol: tcp
+      - target: 25633
+        published: "25633"
+        protocol: tcp
+      - target: 25634
+        published: "25634"
+        protocol: tcp
+      - target: 25635
+        published: "25635"
+        protocol: tcp
+      - target: 25636
+        published: "25636"
+        protocol: tcp
+      - target: 25637
+        published: "25637"
+        protocol: tcp
+      - target: 25638
+        published: "25638"
+        protocol: tcp
+      - target: 25639
+        published: "25639"
+        protocol: tcp
+      - target: 25640
+        published: "25640"
+        protocol: tcp
+      - target: 25641
+        published: "25641"
+        protocol: tcp
+      - target: 25642
+        published: "25642"
+        protocol: tcp
+      - target: 25643
+        published: "25643"
+        protocol: tcp
+      - target: 25644
+        published: "25644"
+        protocol: tcp
+      - target: 25645
+        published: "25645"
+        protocol: tcp
+      - target: 25646
+        published: "25646"
+        protocol: tcp
+      - target: 25647
+        published: "25647"
+        protocol: tcp
+      - target: 25648
+        published: "25648"
+        protocol: tcp
+      - target: 25649
+        published: "25649"
+        protocol: tcp
+      - target: 25650
+        published: "25650"
+        protocol: tcp
+      - target: 19233
+        published: "19233"
+        protocol: udp
+      - target: 19233
+        published: "19233"
+        protocol: tcp
+      - target: 19234
+        published: "19234"
+        protocol: udp
+      - target: 19234
+        published: "19234"
+        protocol: tcp
+      - target: 19235
+        published: "19235"
+        protocol: udp
+      - target: 19235
+        published: "19235"
+        protocol: tcp
+      - target: 19236
+        published: "19236"
+        protocol: udp
+      - target: 19236
+        published: "19236"
+        protocol: tcp
+      - target: 19237
+        published: "19237"
+        protocol: udp
+      - target: 19237
+        published: "19237"
+        protocol: tcp
+      - target: 19238
+        published: "19238"
+        protocol: udp
+      - target: 19238
+        published: "19238"
+        protocol: tcp
+      - target: 19239
+        published: "19239"
+        protocol: udp
+      - target: 19239
+        published: "19239"
+        protocol: tcp
+      - target: 19240
+        published: "19240"
+        protocol: udp
+      - target: 19240
+        published: "19240"
+        protocol: tcp
+      - target: 19241
+        published: "19241"
+        protocol: udp
+      - target: 19241
+        published: "19241"
+        protocol: tcp
+      - target: 19242
+        published: "19242"
+        protocol: udp
+      - target: 19242
+        published: "19242"
+        protocol: tcp
+      - target: 19243
+        published: "19243"
+        protocol: udp
+      - target: 19243
+        published: "19243"
+        protocol: tcp
+      - target: 19244
+        published: "19244"
+        protocol: udp
+      - target: 19244
+        published: "19244"
+        protocol: tcp
+      - target: 19245
+        published: "19245"
+        protocol: udp
+      - target: 19245
+        published: "19245"
+        protocol: tcp
+      - target: 19246
+        published: "19246"
+        protocol: udp
+      - target: 19246
+        published: "19246"
+        protocol: tcp
+      - target: 19247
+        published: "19247"
+        protocol: udp
+      - target: 19247
+        published: "19247"
+        protocol: tcp
+      - target: 19248
+        published: "19248"
+        protocol: udp
+      - target: 19248
+        published: "19248"
+        protocol: tcp
+      - target: 19249
+        published: "19249"
+        protocol: udp
+      - target: 19249
+        published: "19249"
+        protocol: tcp
+      - target: 19250
+        published: "19250"
+        protocol: udp
+      - target: 19250
+        published: "19250"
+        protocol: tcp
+      - target: 19251
+        published: "19251"
+        protocol: udp
+      - target: 19251
+        published: "19251"
+        protocol: tcp
+      - target: 19252
+        published: "19252"
+        protocol: udp
+      - target: 19252
+        published: "19252"
+        protocol: tcp
+      - target: 19253
+        published: "19253"
+        protocol: udp
+      - target: 19253
+        published: "19253"
+        protocol: tcp
+      - target: 19254
+        published: "19254"
+        protocol: udp
+      - target: 19254
+        published: "19254"
+        protocol: tcp
+      - target: 19255
+        published: "19255"
+        protocol: udp
+      - target: 19255
+        published: "19255"
+        protocol: tcp
+      - target: 19256
+        published: "19256"
+        protocol: udp
+      - target: 19256
+        published: "19256"
+        protocol: tcp
+      - target: 19257
+        published: "19257"
+        protocol: udp
+      - target: 19257
+        published: "19257"
+        protocol: tcp
+      - target: 19258
+        published: "19258"
+        protocol: udp
+      - target: 19258
+        published: "19258"
+        protocol: tcp
+      - target: 19259
+        published: "19259"
+        protocol: udp
+      - target: 19259
+        published: "19259"
+        protocol: tcp
+      - target: 19260
+        published: "19260"
+        protocol: udp
+      - target: 19260
+        published: "19260"
+        protocol: tcp
+      - target: 19261
+        published: "19261"
+        protocol: udp
+      - target: 19261
+        published: "19261"
+        protocol: tcp
+      - target: 19262
+        published: "19262"
+        protocol: udp
+      - target: 19262
+        published: "19262"
+        protocol: tcp
+      - target: 19263
+        published: "19263"
+        protocol: udp
+      - target: 19263
+        published: "19263"
+        protocol: tcp
+      - target: 19264
+        published: "19264"
+        protocol: udp
+      - target: 19264
+        published: "19264"
+        protocol: tcp
+      - target: 19265
+        published: "19265"
+        protocol: udp
+      - target: 19265
+        published: "19265"
+        protocol: tcp
+      - target: 19266
+        published: "19266"
+        protocol: udp
+      - target: 19266
+        published: "19266"
+        protocol: tcp
+      - target: 19267
+        published: "19267"
+        protocol: udp
+      - target: 19267
+        published: "19267"
+        protocol: tcp
+      - target: 19268
+        published: "19268"
+        protocol: udp
+      - target: 19268
+        published: "19268"
+        protocol: tcp
+      - target: 19269
+        published: "19269"
+        protocol: udp
+      - target: 19269
+        published: "19269"
+        protocol: tcp
+      - target: 19270
+        published: "19270"
+        protocol: udp
+      - target: 19270
+        published: "19270"
+        protocol: tcp
+      - target: 19271
+        published: "19271"
+        protocol: udp
+      - target: 19271
+        published: "19271"
+        protocol: tcp
+      - target: 19272
+        published: "19272"
+        protocol: udp
+      - target: 19272
+        published: "19272"
+        protocol: tcp
+      - target: 19273
+        published: "19273"
+        protocol: udp
+      - target: 19273
+        published: "19273"
+        protocol: tcp
+      - target: 19274
+        published: "19274"
+        protocol: udp
+      - target: 19274
+        published: "19274"
+        protocol: tcp
+      - target: 19275
+        published: "19275"
+        protocol: udp
+      - target: 19275
+        published: "19275"
+        protocol: tcp
+      - target: 19276
+        published: "19276"
+        protocol: udp
+      - target: 19276
+        published: "19276"
+        protocol: tcp
+      - target: 19277
+        published: "19277"
+        protocol: udp
+      - target: 19277
+        published: "19277"
+        protocol: tcp
+      - target: 19278
+        published: "19278"
+        protocol: udp
+      - target: 19278
+        published: "19278"
+        protocol: tcp
+      - target: 19279
+        published: "19279"
+        protocol: udp
+      - target: 19279
+        published: "19279"
+        protocol: tcp
+      - target: 19280
+        published: "19280"
+        protocol: udp
+      - target: 19280
+        published: "19280"
+        protocol: tcp
+      - target: 19281
+        published: "19281"
+        protocol: udp
+      - target: 19281
+        published: "19281"
+        protocol: tcp
+      - target: 19282
+        published: "19282"
+        protocol: udp
+      - target: 19282
+        published: "19282"
+        protocol: tcp
+      - target: 8151
+        published: "8151"
+        protocol: tcp
+      - target: 8152
+        published: "8152"
+        protocol: tcp
+      - target: 8153
+        published: "8153"
+        protocol: tcp
+      - target: 8154
+        published: "8154"
+        protocol: tcp
+      - target: 8155
+        published: "8155"
+        protocol: tcp
+      - target: 8156
+        published: "8156"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/rusty-panel
+        target: /data
+    environment:
+      RUSTY_HTTPS: "on"
+      TZ: UTC
+      RUSTY_JAVA_PORTS: "25601-25650"
+      RUSTY_BEDROCK_PORTS: "19233-19282"
+      RUSTY_EXTRA_PORTS: "8151-8156"
+    stop_grace_period: 90s
+    x-casaos:
+      ports:
+        - container: "8000"
+          description:
+            en_us: Rusty Panel web page (https)
+            fr_fr: Page web de Rusty Panel (https)
+x-casaos:
+  id: app.vercel.rusty-panel
+  architectures:
+    - amd64
+  main: rusty-panel
+  author: Ayoub Jardak
+  developer: Ayoub Jardak
+  category: Gaming
+  title:
+    en_us: Rusty Panel
+    en_US: Rusty Panel
+  tagline:
+    en_us: Run Minecraft Java and Bedrock servers from your browser
+    en_US: Run Minecraft Java and Bedrock servers from your browser
+    fr_fr: Gérez vos serveurs Minecraft Java et Bedrock depuis le navigateur
+  description:
+    en_us: |-
+      Rusty Panel is a web panel written in Rust for Minecraft Java and Bedrock servers, in the style of Crafty Controller. Create Paper, Purpur, Fabric, Forge, NeoForge, Java + Bedrock crossplay, Bedrock, BetterAltay, WaterdogPE and more, with a live console, file manager, backups, schedules, an add-on store, users and two-factor sign-in.
+      Open it at https://<your CasaOS address>:8000 and create your admin account. The browser warns about the certificate the first time: choose Advanced, then continue.
+      Ports: Java servers 25601-25650 (TCP), Bedrock servers 19233-19282 (UDP and TCP), web maps 8151-8156. They sit just above Crafty Controller's ports, so both can run on the same box. Players join with the port, like your-casaos-ip:25601. Servers and backups are kept in /DATA/AppData/rusty-panel.
+      Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
+    en_US: |-
+      Rusty Panel is a web panel written in Rust for Minecraft Java and Bedrock servers, in the style of Crafty Controller. Create Paper, Purpur, Fabric, Forge, NeoForge, Java + Bedrock crossplay, Bedrock, BetterAltay, WaterdogPE and more, with a live console, file manager, backups, schedules, an add-on store, users and two-factor sign-in.
+      Open it at https://<your CasaOS address>:8000 and create your admin account. The browser warns about the certificate the first time: choose Advanced, then continue.
+      Ports: Java servers 25601-25650 (TCP), Bedrock servers 19233-19282 (UDP and TCP), web maps 8151-8156. They sit just above Crafty Controller's ports, so both can run on the same box. Players join with the port, like your-casaos-ip:25601. Servers and backups are kept in /DATA/AppData/rusty-panel.
+      Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
+    fr_fr: |-
+      Rusty Panel est un panneau web écrit en Rust pour les serveurs Minecraft Java et Bedrock, dans le style de Crafty Controller. Créez des serveurs Paper, Purpur, Fabric, Forge, NeoForge, Java + Bedrock, Bedrock, BetterAltay, WaterdogPE et plus, avec console en direct, gestionnaire de fichiers, sauvegardes, tâches planifiées, boutique d'add-ons, utilisateurs et connexion à deux facteurs.
+      Ouvrez https://<adresse de votre CasaOS>:8000 et créez votre compte admin. Le navigateur avertit pour le certificat la première fois : choisissez Avancé, puis continuez.
+      Ports : serveurs Java 25601-25650 (TCP), serveurs Bedrock 19233-19282 (UDP et TCP), cartes web 8151-8156. Ils sont juste au-dessus de ceux de Crafty Controller, donc les deux peuvent tourner sur la même machine. Les joueurs rejoignent avec le port, par exemple ip-de-votre-casaos:25601. Les serveurs et sauvegardes sont dans /DATA/AppData/rusty-panel.
+      Ce n'est pas un produit Minecraft officiel, ni approuvé par Mojang ou Microsoft, ni associé à eux.
+  icon: https://rusty-panel.vercel.app/rusty-panel-icon-512.png
+  index: /
+  scheme: https
+  port_map: "8000"
+  version: "0.7.4"
+  update_at: "2026-12-25"
+  release_notes:
+    en_us: |-
+      Ports moved just above Crafty Controller's (Java 25601-25650, Bedrock 19233-19282), so both apps can run on one box. The new icon now shows in browser tabs too.
+    en_US: |-
+      Ports moved just above Crafty Controller's (Java 25601-25650, Bedrock 19233-19282), so both apps can run on one box. The new icon now shows in browser tabs too.
+  website: "https://rusty-panel.vercel.app"
+  repo: "https://github.com/ayoubjardak-stack/rusty-panel"
+  support: "https://github.com/ayoubjardak-stack/rusty-panel/issues"
+  docs: "https://rusty-panel.vercel.app/#install"
