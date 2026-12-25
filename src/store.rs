@@ -136,6 +136,9 @@ pub struct ServerConfig {
     /// A second port for Bedrock players on Java servers that take both (crossplay with Geyser, Pumpkin). 0 means none.
     #[serde(default)]
     pub bedrock_port: u16,
+    /// Bedrock: Beta APIs turned on for the world. It can only be turned on.
+    #[serde(default)]
+    pub beta_apis: bool,
 }
 
 fn default_java() -> String {
@@ -219,6 +222,7 @@ impl ServerConfig {
             backup_before_update: true,
             public_ip: String::new(),
             bedrock_port: 0,
+            beta_apis: false,
         }
     }
 

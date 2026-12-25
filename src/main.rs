@@ -12,6 +12,7 @@ mod files;
 mod flavors;
 mod install;
 mod java;
+mod nbt;
 mod runtime;
 mod store;
 mod tls;
@@ -138,6 +139,7 @@ pub fn router(state: AppState) -> Router {
         .route("/servers/{id}/schedules/{sid}/run", post(api::run_schedule))
         .route("/servers/{id}/command", post(api::command))
         .route("/servers/{id}/reinstall", post(api::reinstall))
+        .route("/servers/{id}/beta-apis", get(api::beta_apis).post(api::enable_beta_apis))
         .route("/servers/{id}/install-upload", post(api::install_upload))
         .route("/servers/{id}/cancel", post(api::cancel_install))
         .route("/servers/{id}/console", get(api::console_ws))

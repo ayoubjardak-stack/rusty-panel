@@ -405,6 +405,18 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
         _ => {
             let mut pairs = vec![("server-port", cfg.port.to_string())];
             let props = dir.join("server.properties");
+            if cfg.edition == Edition::Bedrock && cfg.beta_apis {
+                let dat = crate::addons::world_dir(dir).join("level.dat");
+                if dat.exists() {
+                    match crate::nbt::enable_beta_apis(&dat) {
+                        Ok(true) => rt.push("[Rusty Panel] Turned on Beta APIs for this world."),
+                        Ok(false) => {}
+                        Err(e) => rt.push(format!("[Rusty Panel] Couldn't turn on Beta APIs in the world's level.dat: {e}")),
+                    }
+                } else {
+                    rt.push("[Rusty Panel] Beta APIs turns on for this world the next time the server starts, once Bedrock has made the world.");
+                }
+            }
             if cfg.edition == Edition::Bedrock {
                 pairs.push(("server-portv6", (cfg.port as u32 + 1).min(65535).to_string()));
                 // Newer Bedrock servers (NetherNet) also use a UDP port setting of their own.

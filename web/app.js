@@ -196,6 +196,26 @@ function phIcon(name, cls) {
   return `<div class="${cls}" style="--ph-h:${h % 360}">${esc(letters)}</div>`;
 }
 
+// Bedrock world options: Beta APIs, which can only be turned on.
+async function drawWorldOptions(s) {
+  const box = $("#world-opts"); if (!box) return;
+  let b; try { b = await api("GET", `/servers/${s.id}/beta-apis`); } catch (e) { box.innerHTML = `<h2>World options</h2><div class="muted small">${esc(e.message)}</div>`; return; }
+  const state = b.on
+    ? (b.pending ? `<span class="tag">Waiting</span> It turns on once the world exists: start the server, stop it, then start it again.` : `<span class="tag">On</span> This world uses Beta APIs. It can't be turned off.`)
+    : `Off.`;
+  box.innerHTML = `<h2>World options</h2>
+    <label class="switch-row"><input type="checkbox" id="beta-apis" ${b.on ? "checked disabled" : ""}><span class="switch"></span><b>Beta APIs</b></label>
+    <p class="muted small" style="margin:6px 0 4px">Lets add-ons use Minecraft's beta script features (the Beta APIs experiment). Many script add-ons need it.</p>
+    <p class="small" style="margin:0">${state}</p>
+    ${b.on ? "" : `<p class="muted small" style="margin:6px 0 0">One way only: once it's on, it can't be turned off, like in Minecraft itself. Rusty Panel keeps a copy of the old world settings as level.dat.before-beta.</p>`}`;
+  const cb = $("#beta-apis"); if (!cb || b.on) return;
+  cb.onchange = async () => {
+    cb.checked = false;
+    if (!(await confirmBox("Turn on Beta APIs for this world?", "This can't be undone. The world will always use Beta APIs, and Rusty Panel won't let you turn it off again. Make a backup first if you're not sure.", "Turn on for good", true))) return;
+    if (await run(() => api("POST", `/servers/${s.id}/beta-apis`), "Beta APIs is on")) drawWorldOptions(s);
+  };
+}
+
 // ---------- version and copyright ----------
 async function loadVersion(refresh) {
   if (state.version && !refresh) return state.version;
@@ -845,6 +865,7 @@ async function tabConfig(s) {
       ${toggle("show_on_status", "Show on public status page", s.show_on_status)}
       <div class="row" style="margin-top:12px"><button class="btn-primary">Save</button> <span class="muted small">Changes apply at the next start. The public status page is at <a href="#/status">#/status</a>.</span></div>
       </form></div>
+    ${java ? "" : `<div class="card" id="world-opts"><h2>World options</h2><div class="muted small">Loading...</div></div>`}
     ${usesProps ? `<div class="card"><div class="card-head"><h2>server.properties</h2><div class="row"><button class="btn-sm" id="p-add">Add setting</button><button class="btn-primary btn-sm" id="p-save">Save</button></div></div>
       ${props.length ? "" : `<div class="muted small">The server writes this file the first time it starts.</div>`}
       <div class="table-wrap"><table><tbody id="props">${props.map(([k, v]) => propRow(k, v)).join("")}</tbody></table></div></div>`
@@ -853,6 +874,7 @@ async function tabConfig(s) {
       <p class="muted small">Deletes the server and its files. Backups are kept unless you tick the box.</p>
       <label class="check"><input type="checkbox" id="del-b"> <span style="margin:0;color:var(--text)">Also delete its backups</span></label>
       <button class="btn-red" id="del">Delete this server</button></div>` : ""}`;
+  if (!java) drawWorldOptions(s);
   if ($("#cfg").java_version) $("#cfg").java_version.value = s.java_version || "auto";
   $("#cfg").onsubmit = async (e) => {
     e.preventDefault();

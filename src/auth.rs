@@ -139,7 +139,7 @@ pub fn permission_for(method: &str, path: &str) -> Option<&'static str> {
         (Some("files"), _) => "files",
         (Some("backups"), _) => "backups",
         (Some("schedules"), true) => "schedule",
-        (Some("properties"), true) => "config",
+        (Some("properties" | "beta-apis"), true) => "config",
         (Some("players"), true) => "players",
         (Some("addons"), true) => "addons",
         (Some("reinstall" | "install-upload" | "cancel"), _) => "update",

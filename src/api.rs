@@ -398,6 +398,59 @@ pub async fn command(State(st): State<AppState>, user: AuthUser, Path(id): Path<
     Ok(Json(json!({ "ok": true })))
 }
 
+fn level_dat(st: &AppState, id: &str) -> std::path::PathBuf {
+    crate::addons::world_dir(&st.server_dir(id)).join("level.dat")
+}
+
+/// Bedrock only: is Beta APIs on for the world?
+pub async fn beta_apis(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let cfg = st.server(&id)?;
+    if cfg.edition != Edition::Bedrock {
+        return Err(AppError::bad("Beta APIs is a Bedrock world setting"));
+    }
+    let dat = level_dat(&st, &id);
+    let in_world = if dat.exists() { crate::nbt::beta_apis_on(&dat).ok() } else { None };
+    Ok(Json(json!({
+        "on": cfg.beta_apis || in_world == Some(true),
+        "in_world": in_world == Some(true),
+        "world_exists": dat.exists(),
+        "pending": cfg.beta_apis && in_world != Some(true),
+    })))
+}
+
+/// Bedrock only: turn Beta APIs on for the world. There is no way back.
+pub async fn enable_beta_apis(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let cfg = st.server(&id)?;
+    if cfg.edition != Edition::Bedrock {
+        return Err(AppError::bad("Beta APIs is a Bedrock world setting"));
+    }
+    if st.manager.get(&cfg).status() != Status::Stopped {
+        return Err(AppError::conflict("Stop the server before turning on Beta APIs"));
+    }
+    let dat = level_dat(&st, &id);
+    let changed_now = if dat.exists() {
+        crate::nbt::enable_beta_apis(&dat).map_err(|e| AppError::bad(format!("Couldn't change the world's level.dat: {e}")))?;
+        true
+    } else {
+        false
+    };
+    st.store.write(|d| {
+        if let Some(s) = d.servers.iter_mut().find(|s| s.id == id) {
+            s.beta_apis = true;
+        }
+    })?;
+    let rt = st.manager.get(&cfg);
+    rt.push(if changed_now {
+        "[Rusty Panel] Beta APIs is now on for this world. It can't be turned off.".to_string()
+    } else {
+        "[Rusty Panel] Beta APIs will be turned on for this world the first time it exists: start the server once, stop it, and start it again.".to_string()
+    });
+    crate::events::audit(&st, &user.0.username, "Turned on Beta APIs", &id, "");
+    Ok(Json(json!({ "on": true, "in_world": changed_now, "world_exists": dat.exists(), "pending": !changed_now })))
+}
+
 #[derive(Deserialize)]
 pub struct ReinstallBody {
     #[serde(default)]

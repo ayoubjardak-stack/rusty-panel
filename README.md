@@ -40,6 +40,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **Backup options**: leave folders or file types out of backups, turn compression off for speed, and back up before every update.
 - **HTTPS** like Crafty: a self-signed certificate out of the box, or your own one from Panel settings.
 - **Panel settings**: panel name, dark or light theme, accent colour, memory for new servers, how many backups to keep, the CurseForge key or proxy, and the Bedrock catalog.
+- **Beta APIs** (Bedrock): a switch in Config > World options turns on the Beta APIs experiment in the world's `level.dat`, for script add-ons that need it. Like in Minecraft, it can't be turned off again; a copy of the old file is kept as `level.dat.before-beta`.
 - **Version and updates**: the sidebar shows the version you run and an "Update to ..." link when a newer one is out. **Panel settings > About** shows both versions, a **Check now** button and how to update. The newest version is read from `https://ayoubcraft.vercel.app/rusty-panel/version.json` (set `RUSTY_UPDATE_URL` to use another file, or `RUSTY_UPDATE_CHECK=off` to never check).
 - **Users and logins**: admin and user roles, per-server access for users, password changes. Passwords are stored with Argon2.
 
