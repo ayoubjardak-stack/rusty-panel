@@ -1,0 +1,214 @@
+# Rusty Panel for CasaOS: import this in CasaOS (App Store > Custom Install > Import),
+# or run it with: docker compose -f casaos.yml up -d
+# CasaOS can turn a port range into one container port, so every port is on its own line.
+# Java servers: 25565-25574 (TCP). Bedrock servers: 19132-19151 (UDP and TCP, each server uses its port and the next).
+# Need more? Add lines, and widen RUSTY_JAVA_PORTS / RUSTY_BEDROCK_PORTS below to match.
+name: rusty-panel
+services:
+  rusty-panel:
+    image: ayoubmcraft/rustypanel:latest
+    container_name: rusty-panel
+    restart: unless-stopped
+    platform: linux/amd64
+    ports:
+      - target: 8000
+        published: "8000"
+        protocol: tcp
+      - target: 25565
+        published: "25565"
+        protocol: tcp
+      - target: 25566
+        published: "25566"
+        protocol: tcp
+      - target: 25567
+        published: "25567"
+        protocol: tcp
+      - target: 25568
+        published: "25568"
+        protocol: tcp
+      - target: 25569
+        published: "25569"
+        protocol: tcp
+      - target: 25570
+        published: "25570"
+        protocol: tcp
+      - target: 25571
+        published: "25571"
+        protocol: tcp
+      - target: 25572
+        published: "25572"
+        protocol: tcp
+      - target: 25573
+        published: "25573"
+        protocol: tcp
+      - target: 25574
+        published: "25574"
+        protocol: tcp
+      - target: 19132
+        published: "19132"
+        protocol: udp
+      - target: 19132
+        published: "19132"
+        protocol: tcp
+      - target: 19133
+        published: "19133"
+        protocol: udp
+      - target: 19133
+        published: "19133"
+        protocol: tcp
+      - target: 19134
+        published: "19134"
+        protocol: udp
+      - target: 19134
+        published: "19134"
+        protocol: tcp
+      - target: 19135
+        published: "19135"
+        protocol: udp
+      - target: 19135
+        published: "19135"
+        protocol: tcp
+      - target: 19136
+        published: "19136"
+        protocol: udp
+      - target: 19136
+        published: "19136"
+        protocol: tcp
+      - target: 19137
+        published: "19137"
+        protocol: udp
+      - target: 19137
+        published: "19137"
+        protocol: tcp
+      - target: 19138
+        published: "19138"
+        protocol: udp
+      - target: 19138
+        published: "19138"
+        protocol: tcp
+      - target: 19139
+        published: "19139"
+        protocol: udp
+      - target: 19139
+        published: "19139"
+        protocol: tcp
+      - target: 19140
+        published: "19140"
+        protocol: udp
+      - target: 19140
+        published: "19140"
+        protocol: tcp
+      - target: 19141
+        published: "19141"
+        protocol: udp
+      - target: 19141
+        published: "19141"
+        protocol: tcp
+      - target: 19142
+        published: "19142"
+        protocol: udp
+      - target: 19142
+        published: "19142"
+        protocol: tcp
+      - target: 19143
+        published: "19143"
+        protocol: udp
+      - target: 19143
+        published: "19143"
+        protocol: tcp
+      - target: 19144
+        published: "19144"
+        protocol: udp
+      - target: 19144
+        published: "19144"
+        protocol: tcp
+      - target: 19145
+        published: "19145"
+        protocol: udp
+      - target: 19145
+        published: "19145"
+        protocol: tcp
+      - target: 19146
+        published: "19146"
+        protocol: udp
+      - target: 19146
+        published: "19146"
+        protocol: tcp
+      - target: 19147
+        published: "19147"
+        protocol: udp
+      - target: 19147
+        published: "19147"
+        protocol: tcp
+      - target: 19148
+        published: "19148"
+        protocol: udp
+      - target: 19148
+        published: "19148"
+        protocol: tcp
+      - target: 19149
+        published: "19149"
+        protocol: udp
+      - target: 19149
+        published: "19149"
+        protocol: tcp
+      - target: 19150
+        published: "19150"
+        protocol: udp
+      - target: 19150
+        published: "19150"
+        protocol: tcp
+      - target: 19151
+        published: "19151"
+        protocol: udp
+      - target: 19151
+        published: "19151"
+        protocol: tcp
+      - target: 8100
+        published: "8100"
+        protocol: tcp
+      - target: 8101
+        published: "8101"
+        protocol: tcp
+      - target: 8102
+        published: "8102"
+        protocol: tcp
+      - target: 8103
+        published: "8103"
+        protocol: tcp
+      - target: 8104
+        published: "8104"
+        protocol: tcp
+      - target: 8105
+        published: "8105"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/rusty-panel
+        target: /data
+    environment:
+      RUSTY_HTTPS: "on"
+      TZ: UTC
+      RUSTY_JAVA_PORTS: "25565-25574"
+      RUSTY_BEDROCK_PORTS: "19132-19151"
+      RUSTY_EXTRA_PORTS: "8100-8105"
+    stop_grace_period: 90s
+    x-casaos:
+      ports:
+        - container: "8000"
+          description:
+            en_us: Rusty Panel (https)
+x-casaos:
+  architectures:
+    - amd64
+  main: rusty-panel
+  author: Ayoub Jardak
+  category: Gaming
+  title:
+    en_us: Rusty Panel
+  tagline:
+    en_us: Run Minecraft Java and Bedrock servers from your browser
+  icon: https://rusty-panel.vercel.app/rusty-panel-icon-512.png
+  index: /
+  scheme: https
+  port_map: "8000"

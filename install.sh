@@ -1,13 +1,13 @@
 #!/bin/sh
 # Rusty Panel one-line installer for Linux and macOS (CasaOS, Ubuntu, Debian, Raspberry Pi OS...).
 #
-#   curl -fsSL https://ayoubcraft.vercel.app/install.sh | sh
+#   curl -fsSL https://rusty-panel.vercel.app/install.sh | sh
 #
 # It needs Docker. It makes a rusty-panel folder in your home folder with a docker-compose.yml,
 # downloads the Rusty Panel image and starts it. Run the same line again to update.
 #
 # Change things by putting them in front of "sh", for example:
-#   curl -fsSL https://ayoubcraft.vercel.app/install.sh | PANEL_PORT=8080 sh
+#   curl -fsSL https://rusty-panel.vercel.app/install.sh | PANEL_PORT=8080 sh
 #
 #   RUSTY_DIR      folder to install in            (default: ~/rusty-panel)
 #   RUSTY_IMAGE    Docker image                    (default: ayoubmcraft/rustypanel:latest)

@@ -2,6 +2,7 @@
 //!
 //! The newest version is read from a small JSON file next to the installer on Ayoub's site,
 //! like {"version": "0.6.3", "date": "2026-12-24", "notes": "..."}.
+//! It is read from rusty-panel.vercel.app, or the old ayoubcraft.vercel.app file if that fails.
 //! Set RUSTY_UPDATE_URL to read it from somewhere else, or RUSTY_UPDATE_CHECK=off to never check.
 
 use crate::auth::AuthUser;
@@ -18,7 +19,8 @@ use std::time::{Duration, Instant};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COPYRIGHT: &str = "© 2026 Ayoub Jardak";
-const DEFAULT_URL: &str = "https://ayoubcraft.vercel.app/rusty-panel/version.json";
+/// Where the newest version is read: the Rusty Panel site first, then the old place on ayoubcraft.
+const DEFAULT_URLS: [&str; 2] = ["https://rusty-panel.vercel.app/version.json", "https://ayoubcraft.vercel.app/rusty-panel/version.json"];
 
 struct Checked {
     at: Instant,
@@ -28,8 +30,11 @@ struct Checked {
 
 static LAST: Mutex<Option<Checked>> = Mutex::new(None);
 
-fn url() -> String {
-    std::env::var("RUSTY_UPDATE_URL").unwrap_or_else(|_| DEFAULT_URL.into())
+fn urls() -> Vec<String> {
+    match std::env::var("RUSTY_UPDATE_URL") {
+        Ok(u) if !u.trim().is_empty() => vec![u.trim().to_string()],
+        _ => DEFAULT_URLS.iter().map(|s| s.to_string()).collect(),
+    }
 }
 
 fn enabled() -> bool {
@@ -44,7 +49,18 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 async fn fetch(http: &reqwest::Client) -> Result<Value, String> {
-    let r = http.get(url()).timeout(Duration::from_secs(8)).send().await.map_err(|e| format!("couldn't reach the update site ({e})"))?;
+    let mut last = String::from("no update site set");
+    for u in urls() {
+        match fetch_one(http, &u).await {
+            Ok(v) => return Ok(v),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+async fn fetch_one(http: &reqwest::Client, url: &str) -> Result<Value, String> {
+    let r = http.get(url).timeout(Duration::from_secs(8)).send().await.map_err(|e| format!("couldn't reach the update site ({e})"))?;
     if !r.status().is_success() {
         return Err(format!("the update site answered {}", r.status()));
     }

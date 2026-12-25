@@ -1,4 +1,8 @@
+<p align="center"><img src="web/logo.svg" width="112" alt="Rusty Panel icon"></p>
+
 # Rusty Panel
+
+Website: https://rusty-panel.vercel.app
 
 A web panel for running Minecraft servers, written in Rust. It runs **Java** and **Bedrock** servers side by side, in the style of Crafty Controller.
 
@@ -42,7 +46,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **HTTPS** like Crafty: a self-signed certificate out of the box, or your own one from Panel settings.
 - **Panel settings**: panel name, dark or light theme, accent colour, memory for new servers, how many backups to keep, the CurseForge key or proxy, and the Bedrock catalog.
 - **Beta APIs** (Bedrock): a switch in Config > World options turns on the Beta APIs experiment in the world's `level.dat`, for script add-ons that need it. Like in Minecraft, it can't be turned off again; a copy of the old file is kept as `level.dat.before-beta`.
-- **Version and updates**: the sidebar shows the version you run and an "Update to ..." link when a newer one is out. **Panel settings > About** shows both versions, a **Check now** button and how to update. The newest version is read from `https://ayoubcraft.vercel.app/rusty-panel/version.json` (set `RUSTY_UPDATE_URL` to use another file, or `RUSTY_UPDATE_CHECK=off` to never check).
+- **Version and updates**: the sidebar shows the version you run and an "Update to ..." link when a newer one is out. **Panel settings > About** shows both versions, a **Check now** button and how to update. The newest version is read from `https://rusty-panel.vercel.app/version.json`, or the old `https://ayoubcraft.vercel.app/rusty-panel/version.json` if that fails (set `RUSTY_UPDATE_URL` to use another file, or `RUSTY_UPDATE_CHECK=off` to never check).
 - **Users and logins**: admin and user roles, per-server access for users, password changes. Passwords are stored with Argon2.
 
 ## Install with one line (Linux and macOS)
@@ -50,21 +54,25 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 On a Linux PC, a CasaOS box, a Raspberry Pi or a Mac that has Docker, open a terminal and run:
 
 ```
-curl -fsSL https://ayoubcraft.vercel.app/install.sh | sh
+curl -fsSL https://rusty-panel.vercel.app/install.sh | sh
 ```
 
-It makes a `rusty-panel` folder in your home folder with a `docker-compose.yml` and a `.env` file, downloads the Rusty Panel image from Docker Hub and starts it on https://localhost:8000. Run the same line again to update. To change the ports, put them in front of `sh`, like `curl -fsSL https://ayoubcraft.vercel.app/install.sh | PANEL_PORT=8080 sh`, or edit `.env` afterwards. The script is [install.sh](install.sh) in this repo.
+It makes a `rusty-panel` folder in your home folder with a `docker-compose.yml` and a `.env` file, downloads the Rusty Panel image from Docker Hub and starts it on https://localhost:8000. Run the same line again to update. To change the ports, put them in front of `sh`, like `curl -fsSL https://rusty-panel.vercel.app/install.sh | PANEL_PORT=8080 sh`, or edit `.env` afterwards. The script is [install.sh](install.sh) in this repo.
 
 ### CasaOS
 
-The install line works on CasaOS too: open its terminal (or SSH into the box) and run it there. If you add Rusty Panel in CasaOS as a custom app instead, check its port rows afterwards, because CasaOS can turn a range into a single container port. Each range must be the same on both sides:
+The install line works on CasaOS too: open its terminal (or SSH into the box) and run it there.
 
-| Host | Container | Protocol |
-| --- | --- | --- |
-| 8000 | 8000 | TCP |
-| 25500-25600 | 25500-25600 | TCP |
-| 19132-19232 | 19132-19232 | UDP |
-| 19132-19232 | 19132-19232 | TCP |
+To add Rusty Panel as a custom app instead, use [casaos.yml](casaos.yml): in CasaOS open **App Store**, then **Custom Install**, then **Import**, and paste the file. CasaOS can turn a port range like 25500-25600 into one container port, so this file lists every port on its own line:
+
+| Ports | For |
+| --- | --- |
+| 8000 (TCP) | the panel |
+| 25565 to 25574 (TCP) | Java servers, one port each (10 servers) |
+| 19132 to 19151 (UDP and TCP) | Bedrock servers and the WaterdogPE proxy, two ports each (10 servers) |
+| 8100 to 8105 (TCP) | web maps like BlueMap |
+
+The panel only gives new servers ports from this list, and warns you when a server's port isn't in it. For more servers, add port lines and widen `RUSTY_JAVA_PORTS` and `RUSTY_BEDROCK_PORTS` in the file to match. Servers and backups are kept in `/DATA/AppData/rusty-panel`.
 
 Set the Web UI to `https://` and port 8000. In Minecraft, join with the CasaOS box's address, like `192.168.1.119:25565`, not `localhost`.
 
@@ -181,7 +189,7 @@ The panel and its servers run as the `rusty` user inside the container, not root
 
 1. Change `version` in `Cargo.toml`, run the tests, commit and push.
 2. Build and push the Docker image: `docker build -t ayoubmcraft/rustypanel:latest .` then `docker push ayoubmcraft/rustypanel:latest`.
-3. Change `version` in `public/rusty-panel/version.json` on the ayoubcraft website, so panels show the update. When Geyser works with a newer Minecraft version, change `crossplay_max` there too (for example to `"26.4"`), and new Java + Bedrock servers use it without a new release.
+3. Change `version` in `public/version.json` in the rusty-panel-website repo (rusty-panel.vercel.app), and in `public/rusty-panel/version.json` on the ayoubcraft website for older panels, so panels show the update. When Geyser works with a newer Minecraft version, change `crossplay_max` there too (for example to `"26.4"`), and new Java + Bedrock servers use it without a new release.
 
 ## License
 

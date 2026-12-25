@@ -326,7 +326,7 @@ function aboutCard(v) {
     </div>
     <p style="margin:14px 0 6px">${status}</p>
     ${v.notes ? `<p class="muted small" style="margin:0 0 10px">${esc(v.notes)}</p>` : ""}
-    ${v.update_available ? `<div class="note small">To update, run the install line again on the computer that runs Rusty Panel:<pre class="mono">curl -fsSL https://ayoubcraft.vercel.app/install.sh | sh</pre>If you built it from the code with Docker Compose, run <span class="mono">git pull</span> and then <span class="mono">docker compose up -d --build</span> in its folder.</div>` : ""}
+    ${v.update_available ? `<div class="note small">To update, run the install line again on the computer that runs Rusty Panel:<pre class="mono">curl -fsSL https://rusty-panel.vercel.app/install.sh | sh</pre>If you built it from the code with Docker Compose, run <span class="mono">git pull</span> and then <span class="mono">docker compose up -d --build</span> in its folder.</div>` : ""}
     <p class="muted small" style="margin:12px 0 0">${esc(v.copyright)}. Free and open source under the ${esc(v.license)} license.</p></div>`;
 }
 
