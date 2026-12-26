@@ -11,7 +11,13 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const SERVER_PERMISSION: &str = "waterdog.command.server.permission";
+/// The permission WaterdogPE's /server command checks. Its lang.ini maps the command's
+/// "waterdog.command.server.permission" to this node.
+pub const SERVER_PERMISSION: &str = "waterdog.player.transfer";
+/// The node 0.7.0 to 0.7.4 wrote by mistake; taken out again.
+const OLD_SERVER_PERMISSION: &str = "waterdog.command.server.permission";
+/// What a named player gets: /server, and wdlist to see who's on.
+const PLAYER_PERMISSIONS: [&str; 2] = ["waterdog.player.transfer", "waterdog.player.list"];
 
 /// A name WaterdogPE accepts for a server, from the panel's name: "My Survival!" -> "my-survival".
 pub fn slug(name: &str) -> String {
@@ -133,6 +139,85 @@ fn set_nested_list(lines: &mut Vec<String>, section: &str, key: &str, items: &[S
     }
 }
 
+fn yaml_key(k: &str) -> String {
+    format!("\"{}\"", k.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn parse_key(line: &str) -> Option<String> {
+    let t = line.trim();
+    let k = t.strip_suffix(':').or_else(|| t.strip_suffix(": []")).or_else(|| t.strip_suffix(":[]"))?.trim();
+    let k = if (k.starts_with('"') && k.ends_with('"') && k.len() >= 2) || (k.starts_with('\'') && k.ends_with('\'') && k.len() >= 2) {
+        k[1..k.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\").replace("''", "'")
+    } else {
+        k.to_string()
+    };
+    (!k.is_empty()).then_some(k)
+}
+
+/// The players in config.yml's permissions block, in order, with their permissions.
+pub fn read_player_permissions(lines: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let Some((s, e)) = top_block(lines, "permissions") else { return out };
+    for l in &lines[s + 1..e] {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if let Some(item) = t.strip_prefix("- ") {
+            if let Some(last) = out.last_mut() {
+                last.1.push(item.trim().trim_matches('"').trim_matches('\'').to_string());
+            }
+        } else if indent_of(l) >= 2 {
+            if let Some(k) = parse_key(l) {
+                out.push((k, Vec::new()));
+            }
+        }
+    }
+    out
+}
+
+/// Gives the named players /server and wdlist, and takes them from players named before
+/// (`previous`) who aren't named now. Other entries in the block are kept.
+pub fn set_player_permissions(lines: &mut Vec<String>, players: &[String], previous: &[String]) {
+    let mut map = read_player_permissions(lines);
+    // WaterdogPE's example entries.
+    map.retain(|(k, _)| k != "alemiz003" && k != "TobiasDev");
+    for (k, perms) in map.iter_mut() {
+        if previous.iter().any(|p| p == k) && !players.iter().any(|p| p == k) {
+            perms.retain(|x| !PLAYER_PERMISSIONS.contains(&x.as_str()));
+        }
+    }
+    for p in players {
+        let i = match map.iter().position(|(k, _)| k == p) {
+            Some(i) => i,
+            None => {
+                map.push((p.clone(), Vec::new()));
+                map.len() - 1
+            }
+        };
+        for perm in PLAYER_PERMISSIONS {
+            if !map[i].1.iter().any(|x| x == perm) {
+                map[i].1.push(perm.to_string());
+            }
+        }
+    }
+    map.retain(|(_, v)| !v.is_empty());
+    let block: Vec<String> = if map.is_empty() {
+        vec!["permissions: {}".into()]
+    } else {
+        std::iter::once("permissions:".to_string())
+            .chain(map.iter().flat_map(|(k, v)| std::iter::once(format!("  {}:", yaml_key(k))).chain(v.iter().map(|p| format!("  - {p}")))))
+            .collect()
+    };
+    match top_block(lines, "permissions") {
+        Some((s, e)) => {
+            let end = if e > s + 1 && lines[e - 1].trim().is_empty() { e - 1 } else { e };
+            lines.splice(s..end, block);
+        }
+        None => lines.extend(block),
+    }
+}
+
 /// Changes the panel's lines in an existing config.yml and keeps everything else.
 pub fn update_config(text: &str, port: u16, backends: Option<&[(String, u16)]>, everyone_server: bool) -> String {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
@@ -160,7 +245,7 @@ pub fn update_config(text: &str, port: u16, backends: Option<&[(String, u16)]>, 
             if lines[s].contains("[]") {
                 items.clear();
             }
-            items.retain(|i| i != SERVER_PERMISSION);
+            items.retain(|i| i != SERVER_PERMISSION && i != OLD_SERVER_PERMISSION);
             if everyone_server {
                 items.push(SERVER_PERMISSION.into());
             }
@@ -179,8 +264,11 @@ pub fn update_config(text: &str, port: u16, backends: Option<&[(String, u16)]>, 
     lines.join("\n") + "\n"
 }
 
-/// Writes or updates WaterdogPE's config.yml before it starts.
-pub fn prepare_waterdog(dir: &Path, port: u16, backends: &[(String, u16)], everyone_server: bool) -> std::io::Result<()> {
+const NAMED_FILE: &str = ".rusty-proxy-players.json";
+
+/// Writes or updates WaterdogPE's config.yml before it starts. `players` get /server even
+/// when not everyone does.
+pub fn prepare_waterdog(dir: &Path, port: u16, backends: &[(String, u16)], everyone_server: bool, players: &[String]) -> std::io::Result<()> {
     let path = dir.join("config.yml");
     let text = if path.exists() {
         let old = std::fs::read_to_string(&path)?;
@@ -188,7 +276,55 @@ pub fn prepare_waterdog(dir: &Path, port: u16, backends: &[(String, u16)], every
     } else {
         first_config(port, backends, everyone_server)
     };
-    std::fs::write(path, text)
+    let previous: Vec<String> = std::fs::read_to_string(dir.join(NAMED_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    if !players.is_empty() || !previous.is_empty() || lines.iter().any(|l| l.starts_with("permissions:")) {
+        set_player_permissions(&mut lines, players, &previous);
+    }
+    std::fs::write(dir.join(NAMED_FILE), serde_json::to_string(players).unwrap_or_else(|_| "[]".into()))?;
+    std::fs::write(path, lines.join("\n") + "\n")
+}
+
+/// config.yml without its comment lines, for the editor in Config.
+pub fn without_comments(text: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for l in text.lines() {
+        if l.trim_start().starts_with('#') {
+            continue;
+        }
+        // Keep empty lines only between top-level sections, so the file reads compactly.
+        if l.trim().is_empty() {
+            continue;
+        }
+        if !l.starts_with(' ') && !l.starts_with('-') && !out.is_empty() {
+            out.push("");
+        }
+        out.push(l);
+    }
+    while out.first().is_some_and(|l| l.trim().is_empty()) {
+        out.remove(0);
+    }
+    out.join("\n").trim_end().to_string() + "\n"
+}
+
+/// A quick check that edited config.yml text is something WaterdogPE can read.
+pub fn check_config(text: &str) -> Result<(), String> {
+    if text.len() > 512 * 1024 {
+        return Err("config.yml is too big".into());
+    }
+    for (i, l) in text.lines().enumerate() {
+        let lead: String = l.chars().take_while(|c| c.is_whitespace()).collect();
+        if lead.contains('\t') {
+            return Err(format!("Line {} starts with a tab. YAML needs spaces.", i + 1));
+        }
+    }
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    for key in ["listener", "servers"] {
+        if top_block(&lines, key).is_none() {
+            return Err(format!("config.yml needs its \"{key}:\" section"));
+        }
+    }
+    Ok(())
 }
 
 // ---------- WaterdogPE's own settings, shown in Config ----------
@@ -403,8 +539,9 @@ mod tests {
         let c = first_config(19150, &b, true);
         assert!(c.contains("  host: 0.0.0.0:19150\n  priorities:\n  - lobby\n"));
         assert!(c.contains("  survival:\n    address: 127.0.0.1:19134\n    server_type: bedrock"));
+        assert!(c.contains("- waterdog.player.transfer"));
         assert!(c.contains("  webrtc_port: 19151"));
-        assert!(c.contains("- waterdog.command.server.permission"));
+        assert!(!c.contains("- waterdog.command.server.permission"));
         // What WaterdogPE writes back, shortened.
         let wd = "# Waterdog Main Configuration file\n\nlistener:\n\n  # The address\n  host: 0.0.0.0:19150\n\n  # prio\n  priorities:\n  - lobby\n\n  motd: §bWaterdog\n\n# A list of all downstream servers\nservers:\n  lobby:\n    address: 127.0.0.1:19132\n    server_type: bedrock\n  survival:\n    address: 127.0.0.1:19134\n    server_type: bedrock\n\n# NetherNet\nnethernet:\n\n  # port\n  webrtc_port: 19151\n\n  signaling: x\n\npermissions_default:\n- waterdog.command.help\n- waterdog.command.server.permission\n\n# debug\nenable_debug: false\n";
         let u = update_config(wd, 19160, Some(&[("Hub".to_string(), 19140u16)]), false);
@@ -418,6 +555,25 @@ mod tests {
         // No servers picked: the servers list is left as it is.
         let keep = update_config(wd, 19150, None, true);
         assert!(keep.contains("  survival:\n    address: 127.0.0.1:19134"));
+    }
+
+    #[test]
+    fn player_permissions_and_comments() {
+        let mut l: Vec<String> = "listener:\n  host: 0.0.0.0:1\nservers: {}\n# a comment\npermissions:\n  TobiasDev:\n  - waterdog.player.transfer\n  Old:\n  - waterdog.player.transfer\n  - my.plugin.perm\n\n# next\npermissions_default:\n- waterdog.command.help".lines().map(String::from).collect();
+        set_player_permissions(&mut l, &["Ayoub Mcraft".to_string()], &["Old".to_string()]);
+        let t = l.join("\n");
+        assert!(t.contains("permissions:\n  \"Old\":\n  - my.plugin.perm\n  \"Ayoub Mcraft\":\n  - waterdog.player.transfer\n  - waterdog.player.list\n\n# next"), "{t}");
+        assert!(!t.contains("TobiasDev"));
+        let back = read_player_permissions(&l);
+        assert_eq!(back[1].0, "Ayoub Mcraft");
+        set_player_permissions(&mut l, &[], &["Ayoub Mcraft".to_string()]);
+        assert!(l.join("\n").contains("permissions:\n  \"Old\":"));
+        let c = without_comments("# top\n\nlistener:\n  # inner\n  host: x\n\n\n# c\n\nservers: {}\n");
+        assert_eq!(c, "listener:\n  host: x\n\nservers: {}\n");
+        assert_eq!(without_comments("listener:\n\n  host: x\n\n  motd: y\nperms:\n- a\n\n- b\n"), "listener:\n  host: x\n  motd: y\n\nperms:\n- a\n- b\n");
+        assert!(check_config(&c).is_ok());
+        assert!(check_config("listener:\n\thost: x\nservers: {}").is_err());
+        assert!(check_config("servers: {}").is_err());
     }
 
     #[test]
@@ -454,3 +610,4 @@ mod tests {
         assert!(items[1]["icon"].is_null());
     }
 }
+

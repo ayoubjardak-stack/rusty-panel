@@ -223,6 +223,23 @@ async function drawWaterdogSettings(s) {
   };
 }
 
+// WaterdogPE: config.yml itself, without its comment lines.
+async function drawWaterdogFile(s) {
+  const box = $("#wd-file"); if (!box) return;
+  let r; try { r = await api("GET", `/servers/${s.id}/waterdog/config`); } catch (e) { box.innerHTML = `<h2>Settings file (config.yml)</h2><div class="muted small">${esc(e.message)}</div>`; return; }
+  box.innerHTML = `<div class="card-head"><h2>Settings file (config.yml)</h2><div class="row"><button type="button" class="btn-sm" id="wdf-reload">Reload</button><button type="button" class="btn-primary btn-sm" id="wdf-save">Save</button></div></div>
+    ${r.exists ? `<textarea id="wdf-text" class="mono" spellcheck="false" rows="22" style="width:100%;font-size:13px;line-height:1.45;tab-size:2">${esc(r.text)}</textarea>
+    <p class="muted small" style="margin:8px 0 0">The # comment lines are hidden. Use spaces, not tabs. Saving keeps the old file as config.yml.bak. Restart the proxy to use your changes. Rusty Panel still sets the port, the servers behind the proxy and who can use /server each time the proxy starts.</p>`
+      : `<div class="muted small">WaterdogPE makes config.yml the first time the proxy starts. Start it once, then edit it here.</div>`}`;
+  $("#wdf-reload").onclick = () => drawWaterdogFile(s);
+  const t = $("#wdf-text");
+  if (t) t.onkeydown = (e) => { if (e.key === "Tab") { e.preventDefault(); const a = t.selectionStart; t.setRangeText("  ", a, t.selectionEnd, "end"); } };
+  $("#wdf-save").onclick = async () => {
+    if (!t) return;
+    if (await run(() => api("PUT", `/servers/${s.id}/waterdog/config`, { text: t.value }), "config.yml saved. Restart the proxy to use it.")) { drawWaterdogFile(s); drawWaterdogSettings(s); }
+  };
+}
+
 // WaterdogPE: its plugins, in Config too.
 async function drawProxyPlugins(s) {
   const box = $("#wd-plugins"); if (!box) return;
@@ -255,6 +272,8 @@ async function drawProxyOptions(s) {
       <button type="button" class="btn-sm btn-quiet" data-up title="Move up">&#8593;</button><button type="button" class="btn-sm btn-quiet" data-down title="Move down">&#8595;</button></label>`; }).join("")}</div>`
       : `<div class="empty">No Bedrock servers yet. Make a Bedrock or BetterAltay server first.</div>`}
     <label class="switch-row" style="margin-top:12px"><input type="checkbox" id="px-all" ${s.proxy_everyone_server ? "checked" : ""}><span class="switch"></span>Everyone can use /server to switch</label>
+    <label style="display:block;margin-top:10px"><span><b>These players can always use /server</b> &nbsp;one name per line, spaces are fine. They can also see who's on with /wdlist.</span>
+      <textarea id="px-players" rows="3" class="mono" placeholder="Ayoub Mcraft" style="width:100%;margin-top:4px">${esc((s.proxy_server_players || []).join("\n"))}</textarea></label>
     <p class="muted small" style="margin:6px 0 10px">Behind the proxy, the proxy checks Xbox sign-ins, so Rusty Panel turns that check off on the servers you tick, at their next start, and back on if you untick them. Players should join through the proxy only, so don't forward those servers' own ports on your router.</p>
     <button class="btn-primary" id="px-save">Save</button> <span class="muted small">Restart the proxy and the servers you changed afterwards.</span>`;
   const list = $("#px-list");
@@ -269,7 +288,7 @@ async function drawProxyOptions(s) {
   }
   $("#px-save").onclick = async () => {
     const ids = list ? [...list.querySelectorAll(".addon-row")].filter((r) => r.querySelector(".sel").checked).map((r) => r.dataset.id) : [];
-    const r = await run(() => api("PUT", `/servers/${s.id}`, { proxy_servers: ids, proxy_everyone_server: $("#px-all").checked }), "Saved. Restart the proxy to use it.");
+    const r = await run(() => api("PUT", `/servers/${s.id}`, { proxy_servers: ids, proxy_everyone_server: $("#px-all").checked, proxy_server_players: $("#px-players").value.split("\n").map((x) => x.trim()).filter(Boolean) }), "Saved. Restart the proxy to use it.");
     if (r) { Object.assign(s, r); drawProxyOptions(s); }
   };
 }
@@ -568,7 +587,7 @@ function joinBox(s) {
       <div><span class="muted small">Friends far away</span><div class="small">Forward port ${r.port} (${r.proto}) on your router to this PC, then they use your public IP.</div></div>
     </div>`).join("")}
     ${lan ? "" : `<p class="muted small" style="margin:8px 0 0">To find your PC's IP, open Command Prompt on this PC, type <span class="mono">ipconfig</span>, and use the IPv4 Address.</p>`}
-    ${s.port_open === false ? `<p class="small" style="margin:8px 0 0;color:var(--yellow,#e0b341)"><b>Port ${s.port} isn't opened by Docker for Rusty Panel</b>, so nobody can join on it yet. Change the port in Config to one in Docker's range.</p>` : ""}
+    ${s.port_open === false && !(s.behind_proxy && s.behind_proxy.length) ? `<p class="small" style="margin:8px 0 0;color:var(--yellow,#e0b341)"><b>Port ${s.port} isn't opened by Docker for Rusty Panel</b>, so nobody can join on it yet. Change the port in Config to one in Docker's range.</p>` : ""}
     ${s.behind_proxy && s.behind_proxy.length ? `<p class="small" style="margin:8px 0 0"><b>This server is behind ${esc(s.behind_proxy.join(", "))}.</b> Players should join through the proxy. The proxy checks Xbox sign-ins, so this server trusts it: anyone who can reach this server's own port could join with any name, so don't forward this port on your router.</p>` : ""}
     <p class="muted small" style="margin:6px 0 0">If Rusty Panel runs on another computer, like a CasaOS box, use its address, not localhost. Its Docker container must also publish this port.</p>
     <p class="muted small" style="margin:6px 0 0">The server must say Online first. If Crafty or another server on this PC uses the same port, Minecraft can reach the wrong one: change the port in Config and restart.</p>`;
@@ -669,9 +688,22 @@ function tabTerminal(s) {
 }
 
 async function tabPlayers(s) {
+  if (["waterdogpe", "velocity"].includes(s.flavor)) return tabProxyPlayers(s);
   const java = s.edition === "java";
+  const doAction = async (action, name) => {
+    const r = await run(() => api("POST", `/servers/${s.id}/players`, { action, name }));
+    if (r) toast(r.message || "Done");
+    setTimeout(draw, 800);
+  };
   const draw = async () => {
     const [cur, known] = await Promise.all([api("GET", "/servers/" + s.id), api("GET", `/servers/${s.id}/players`)]);
+    const opIds = known.op_ids || known.ops;
+    const opsCard = `<div class="card"><h3>Operators <span class="muted">(${known.ops.length})</span></h3>
+      <form class="row" id="op-form" style="margin-bottom:10px"><input name="name" placeholder="Player name, spaces are fine" maxlength="32" required style="flex:1;min-width:140px"><button class="btn-primary btn-sm">Make op</button></form>
+      ${known.ops.length ? `<table><tbody>${known.ops.map((n, i) => `<tr><td>${esc(n)}</td><td class="actions"><button class="btn-sm" data-pa="deop" data-n="${esc(opIds[i])}">Remove op</button></td></tr>`).join("")}</tbody></table>` : `<div class="muted">None</div>`}
+      <p class="muted small" style="margin:8px 0 0">${java || s.flavor === "betteraltay"
+        ? "The server must be running to change operators."
+        : "You can add players who are offline too. Rusty Panel keeps the list and makes them op again each time they join, so op stays even behind a WaterdogPE proxy, where Bedrock can't save it."}</p></div>`;
     const acts = (name) => `<button class="btn-sm" data-pa="kick" data-n="${esc(name)}">Kick</button>
       <button class="btn-sm" data-pa="op" data-n="${esc(name)}">Make op</button>
       ${java ? `<button class="btn-sm btn-red" data-pa="ban" data-n="${esc(name)}">Ban</button>` : ""}`;
@@ -686,24 +718,40 @@ async function tabPlayers(s) {
         ${cur.players.length ? `<table><tbody>${cur.players.map((n) => `<tr><td><b>${esc(n)}</b></td><td class="actions">${acts(n)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Nobody is online.</div>`}
       </div>
       <div class="grid">
-        ${java ? list("Operators", known.ops, "deop", "Remove op") : ""}
+        ${opsCard}
         ${list(java ? "Whitelist" : "Allowlist", known.whitelist, "unwhitelist", "Remove")}
         ${java ? list("Banned", known.banned, "pardon", "Unban") : ""}
-        ${java ? list("Seen before", known.seen, "op", "Make op") : ""}
+        ${s.flavor === "betteraltay" ? "" : list("Seen before", known.seen, "op", "Make op")}
       </div>`;
-    $$("[data-pa]").forEach((b) => (b.onclick = async () => {
-      await run(() => api("POST", `/servers/${s.id}/players`, { action: b.dataset.pa, name: b.dataset.n }), "Done");
-      setTimeout(draw, 800);
-    }));
+    $$("[data-pa]").forEach((b) => (b.onclick = () => doAction(b.dataset.pa, b.dataset.n)));
+    const of = $("#op-form");
+    if (of) of.onsubmit = (e) => { e.preventDefault(); doAction("op", of.name.value.trim()); };
     $("#pa-form").onsubmit = async (e) => {
       e.preventDefault();
       const f = e.target;
-      await run(() => api("POST", `/servers/${s.id}/players`, { action: f.action.value, name: f.name.value }), "Done");
-      setTimeout(draw, 800);
+      doAction(f.action.value, f.name.value.trim());
     };
   };
   await draw();
-  every(5000, () => { if (!document.activeElement || !document.activeElement.closest("#pa-form")) draw().catch(() => {}); });
+  every(5000, () => { if (!document.activeElement || !document.activeElement.closest("#pa-form, #op-form")) draw().catch(() => {}); });
+}
+
+// A proxy has no op, kick or allowlist of its own: those are done on the servers behind it.
+async function tabProxyPlayers(s) {
+  const draw = async () => {
+    const [cur, all] = await Promise.all([api("GET", "/servers/" + s.id), api("GET", "/servers")]);
+    const behind = all.filter((x) => (cur.proxy_servers || []).includes(x.id));
+    $("#tab").innerHTML = `
+      ${cur.status !== "running" ? `<div class="note warn">The proxy is ${esc(cur.status)}. Start it to see who's online.</div>` : ""}
+      <div class="card"><h2>Online through the proxy (${cur.players.length})</h2>
+        ${cur.players.length ? `<table><tbody>${cur.players.map((n) => `<tr><td><b>${esc(n)}</b></td></tr>`).join("")}</tbody></table>` : `<div class="empty">Nobody is online.</div>`}
+        <p class="muted small" style="margin:10px 0 0">A proxy has no operators, kick or allowlist of its own. Do those on the Players tab of the server the player is on${behind.length ? ":" : "."}</p>
+        ${behind.length ? `<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">${behind.map((x) => `<a class="btn btn-sm" href="#/server/${esc(x.id)}/players">${esc(x.name)} players</a>`).join("")}</div>` : ""}
+        ${s.flavor === "waterdogpe" ? `<p class="muted small" style="margin:10px 0 0">Players move between servers with <span class="mono">/server name</span> in the game. Who can use it is set in Config.</p>` : ""}
+      </div>`;
+  };
+  await draw();
+  every(5000, () => draw().catch(() => {}));
 }
 
 async function tabFiles(s, path = "") {
@@ -975,7 +1023,8 @@ async function tabConfig(s) {
   const usesProps = !["pumpkin", "velocity", "waterdogpe"].includes(s.flavor);
   const toggle = (name, label, on) => `<label class="switch-row"><input type="checkbox" name="${name}" ${on ? "checked" : ""}><span class="switch"></span>${esc(label)}</label>`;
   const field = (name, label, help, value, attrs = "") => `<label><span><b>${esc(label)}</b> &nbsp;${esc(help)}</span><input name="${name}" value="${esc(value)}" ${attrs}></label>`;
-  const portWarn = s.port_open === false ? `<div class="note warn small">Port ${s.port} is outside the ports Docker opens for Rusty Panel, so players can't reach it. Pick a port in the range shown when you make a server${s.flavor === "waterdogpe" ? " (the Bedrock range)" : ""}, or open this port in Docker.</div>` : "";
+  const behind = s.behind_proxy && s.behind_proxy.length;
+  const portWarn = s.port_open === false && !behind ? `<div class="note warn small">Port ${s.port} is outside the ports Docker opens for Rusty Panel, so players can't reach it. Pick a port in the range shown when you make a server${s.flavor === "waterdogpe" ? " (the Bedrock range)" : ""}, or open this port in Docker.</div>` : "";
   $("#tab").innerHTML = `
     ${s.flavor === "waterdogpe" ? `<div class="card" id="wd-settings"><h2>WaterdogPE settings</h2><div class="muted small">Loading...</div></div>
     <div class="card" id="proxy-opts"><h2>Servers behind this proxy</h2><div class="muted small">Loading...</div></div>
@@ -1015,13 +1064,14 @@ async function tabConfig(s) {
     ${usesProps ? `<div class="card"><div class="card-head"><h2>server.properties</h2><div class="row"><button class="btn-sm" id="p-add">Add setting</button><button class="btn-primary btn-sm" id="p-save">Save</button></div></div>
       ${props.length ? "" : `<div class="muted small">The server writes this file the first time it starts.</div>`}
       <div class="table-wrap"><table><tbody id="props">${props.map(([k, v]) => propRow(k, v)).join("")}</tbody></table></div></div>`
+      : s.flavor === "waterdogpe" ? `<div class="card" id="wd-file"><h2>Settings file (config.yml)</h2><div class="muted small">Loading...</div></div>`
       : `<div class="card"><h2>Settings file</h2><p class="muted small">${s.flavor === "pumpkin" ? "Pumpkin keeps its settings in pumpkin.toml" : s.flavor === "waterdogpe" ? "WaterdogPE keeps its settings in config.yml" : "Velocity keeps its settings in velocity.toml"}. Open it in Files to change it. Rusty Panel sets the port for you${s.flavor === "waterdogpe" ? ", and the servers behind the proxy when you pick them above" : ""}.</p></div>`}
     ${isAdmin() ? `<div class="card" style="border-color:rgba(224,85,97,.4)"><h2>Delete server</h2>
       <p class="muted small">Deletes the server and its files. Backups are kept unless you tick the box.</p>
       <label class="check"><input type="checkbox" id="del-b"> <span style="margin:0;color:var(--text)">Also delete its backups</span></label>
       <button class="btn-red" id="del">Delete this server</button></div>` : ""}`;
   if (s.flavor === "bedrock") drawWorldOptions(s);
-  if (s.flavor === "waterdogpe") { drawWaterdogSettings(s); drawProxyOptions(s); drawProxyPlugins(s); }
+  if (s.flavor === "waterdogpe") { drawWaterdogSettings(s); drawProxyOptions(s); drawProxyPlugins(s); drawWaterdogFile(s); }
   if ($("#cfg").java_version) $("#cfg").java_version.value = s.java_version || "auto";
   $("#cfg").onsubmit = async (e) => {
     e.preventDefault();

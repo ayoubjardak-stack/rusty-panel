@@ -34,6 +34,7 @@ fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
         "bedrock_port": cfg.bedrock_port,
         "proxy_servers": cfg.proxy_servers,
         "proxy_everyone_server": cfg.proxy_everyone_server,
+        "proxy_server_players": cfg.proxy_server_players,
         "behind_proxy": behind_proxy(st, &cfg.id),
         "port_open": port_open(cfg),
         "backup_exclude": cfg.backup_exclude, "backup_compress": cfg.backup_compress, "backup_before_update": cfg.backup_before_update,
@@ -237,6 +238,7 @@ pub struct ServerUpdate {
     bedrock_port: Option<u16>,
     proxy_servers: Option<Vec<String>>,
     proxy_everyone_server: Option<bool>,
+    proxy_server_players: Option<Vec<String>>,
 }
 
 pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(u): Json<ServerUpdate>) -> ApiResult<Json<Value>> {
@@ -254,6 +256,24 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
             return Err(AppError::bad("Pick Bedrock servers from the list"));
         }
     }
+    let players: Option<Vec<String>> = match &u.proxy_server_players {
+        None => None,
+        Some(list) => {
+            let mut out: Vec<String> = Vec::new();
+            for n in list.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                if n.chars().count() > 32 || n.chars().any(|c| c.is_control()) {
+                    return Err(AppError::bad(format!("\"{n}\" isn't a player name")));
+                }
+                if !out.iter().any(|x| x == n) {
+                    out.push(n.to_string());
+                }
+            }
+            if out.len() > 100 {
+                return Err(AppError::bad("That's too many names"));
+            }
+            Some(out)
+        }
+    };
     if let Some(p) = u.bedrock_port.filter(|p| *p > 0) {
         check_port(&st, p, Some(&id))?;
         if Some(p) == u.port || (u.port.is_none() && st.server(&id)?.port == p) {
@@ -361,6 +381,9 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
             }
             s.proxy_servers = l;
         }
+        if let Some(v) = &players {
+            s.proxy_server_players = v.clone();
+        }
         if let Some(v) = u.proxy_everyone_server {
             s.proxy_everyone_server = v;
         }
@@ -433,8 +456,32 @@ pub async fn command(State(st): State<AppState>, user: AuthUser, Path(id): Path<
     let rt = st.manager.get(&cfg);
     rt.push(format!("> {}", c.command.trim()));
     rt.send_command(&c.command).await.map_err(AppError::bad)?;
+    if let Some(h) = proxy_hint(&cfg.flavor, &c.command) {
+        rt.push(h);
+    }
     crate::events::audit(&st, &user.0.username, "Sent a command", &id, c.command.trim());
     Ok(Json(json!({ "ok": true })))
+}
+
+/// A tip for commands that WaterdogPE's console doesn't have or can't do.
+pub fn proxy_hint(flavor: &str, cmd: &str) -> Option<String> {
+    if flavor != "waterdogpe" {
+        return None;
+    }
+    let cmd = cmd.trim().trim_start_matches('/');
+    let first = cmd.split_whitespace().next().unwrap_or("").to_lowercase();
+    let tip = match first.as_str() {
+        "op" | "deop" | "kick" | "ban" | "pardon" | "allowlist" | "whitelist" => {
+            "WaterdogPE has no such command. Use the Players tab of the server behind the proxy instead. It handles names with spaces."
+        }
+        "list" => "WaterdogPE's command for this is wdlist.",
+        "stop" => "WaterdogPE's command to stop is end, or use the Stop button.",
+        "server" | "send" if cmd.contains('"') || cmd.split_whitespace().count() > 3 => {
+            "WaterdogPE's console can't take a name with spaces. In the game, the player can type /server name to move themselves."
+        }
+        _ => return None,
+    };
+    Some(format!("[Rusty Panel] {tip}"))
 }
 
 /// WaterdogPE: its own settings from config.yml.
@@ -465,7 +512,7 @@ pub async fn save_waterdog_settings(State(st): State<AppState>, user: AuthUser, 
     let path = dir.join("config.yml");
     if !path.exists() {
         let backends: Vec<(String, u16)> = st.store.read(|d| cfg.proxy_servers.iter().filter_map(|x| d.servers.iter().find(|v| &v.id == x).map(|v| (v.name.clone(), v.port))).collect());
-        crate::proxy::prepare_waterdog(&dir, cfg.port, &backends, cfg.proxy_everyone_server)?;
+        crate::proxy::prepare_waterdog(&dir, cfg.port, &backends, cfg.proxy_everyone_server, &cfg.proxy_server_players)?;
     }
     let text = std::fs::read_to_string(&path)?;
     std::fs::write(&path, crate::proxy::write_settings(&text, &s))?;
@@ -478,6 +525,43 @@ fn level_dat(st: &AppState, id: &str) -> std::path::PathBuf {
 }
 
 /// Bedrock only: is Beta APIs on for the world?
+/// WaterdogPE's config.yml without its comment lines, for the editor in Config.
+pub async fn waterdog_config(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let cfg = st.server(&id)?;
+    if cfg.flavor != "waterdogpe" {
+        return Err(AppError::bad("This is WaterdogPE's settings file"));
+    }
+    let path = st.server_dir(&id).join("config.yml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    Ok(Json(json!({ "exists": path.exists(), "text": crate::proxy::without_comments(&text) })))
+}
+
+#[derive(Deserialize)]
+pub struct ConfigText {
+    text: String,
+}
+
+/// Save config.yml from the editor. The old file is kept as config.yml.bak.
+pub async fn save_waterdog_config(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(b): Json<ConfigText>) -> ApiResult<Json<Value>> {
+    user.require_server(&id)?;
+    let cfg = st.server(&id)?;
+    if cfg.flavor != "waterdogpe" {
+        return Err(AppError::bad("This is WaterdogPE's settings file"));
+    }
+    let text = b.text.replace("\r\n", "\n");
+    crate::proxy::check_config(&text).map_err(AppError::bad)?;
+    let dir = st.server_dir(&id);
+    let path = dir.join("config.yml");
+    if path.exists() {
+        std::fs::copy(&path, dir.join("config.yml.bak"))?;
+    }
+    let text = if text.ends_with('\n') { text } else { text + "\n" };
+    std::fs::write(&path, text)?;
+    crate::events::audit(&st, &user.0.username, "Edited WaterdogPE's config.yml", &id, &cfg.name);
+    Ok(Json(json!({ "ok": true })))
+}
+
 pub async fn beta_apis(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
     let cfg = st.server(&id)?;
@@ -641,6 +725,8 @@ async fn console_loop(mut socket: WebSocket, rt: std::sync::Arc<crate::runtime::
                             rt.push(format!("> {}", cmd.trim()));
                             if let Err(e) = rt.send_command(&cmd).await {
                                 rt.push(format!("[Rusty Panel] {e}"));
+                            } else if let Some(h) = st.server(&sid).ok().and_then(|c| proxy_hint(&c.flavor, &cmd)) {
+                                rt.push(h);
                             }
                         }
                     }
@@ -679,12 +765,50 @@ pub async fn player_action(State(st): State<AppState>, user: AuthUser, Path(id):
         _ => return Err(AppError::bad("That action isn't available for this server")),
     };
     let rt = st.manager.get(&cfg);
+    if cfg.edition == Edition::Bedrock && cfg.flavor == "bedrock" && matches!(p.action.as_str(), "op" | "deop") {
+        return bedrock_op(&st, &cfg, &rt, name, p.action == "op").await;
+    }
     rt.push(format!("> {cmd}"));
     rt.send_command(&cmd).await.map_err(AppError::bad)?;
     if cfg.edition == Edition::Java {
         let _ = rt.send_command("list").await;
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Make a Bedrock Dedicated Server player op, or take it away. The `op` command only reaches
+/// players who are online, so permissions.json is also changed by Xbox ID when it's known,
+/// and the name is kept so the panel can op them again when they spawn.
+async fn bedrock_op(st: &AppState, cfg: &ServerConfig, rt: &std::sync::Arc<crate::runtime::Runtime>, name: &str, make: bool) -> ApiResult<Json<Value>> {
+    let dir = st.server_dir(&cfg.id);
+    let (shown, xuid) = match name.strip_prefix("xuid:") {
+        Some(x) if !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()) => (format!("Xbox ID {x}"), Some(x.to_string())),
+        _ => (name.to_string(), crate::ops::xuid_of(&dir, name)),
+    };
+    let running = rt.status() == crate::runtime::Status::Running;
+    let online = running && rt.players.lock().unwrap().iter().any(|p| p.eq_ignore_ascii_case(name));
+    if let Some(x) = &xuid {
+        crate::ops::set_permission(&dir, x, if make { Some("operator") } else { None })?;
+    }
+    // Kept by name too, so it sticks where Bedrock gets no Xbox ID, like behind a proxy.
+    if !name.starts_with("xuid:") {
+        crate::ops::set_name_op(&dir, name, make)?;
+    }
+    if online {
+        let quoted = if name.contains(' ') { format!("\"{name}\"") } else { name.to_string() };
+        let cmd = format!("{} {quoted}", if make { "op" } else { "deop" });
+        rt.push(format!("> {cmd}"));
+        rt.send_command(&cmd).await.map_err(AppError::bad)?;
+    } else if running && xuid.is_some() {
+        rt.push("> permission reload".to_string());
+        let _ = rt.send_command("permission reload").await;
+    }
+    let note = match (online, running) {
+        (true, _) => "",
+        (false, true) => " It takes effect when they join.",
+        (false, false) => " It takes effect when the server starts.",
+    };
+    Ok(Json(json!({ "ok": true, "message": format!("{shown} {}.{note}", if make { "is now an operator" } else { "is no longer an operator" }) })))
 }
 
 /// Players that have been on the server before, read from the server's own files.
@@ -708,11 +832,20 @@ pub async fn known_players(State(st): State<AppState>, user: AuthUser, Path(id):
             "whitelist": read_names("whitelist.json", "name"),
             "seen": read_names("usercache.json", "name"),
         }),
-        Edition::Bedrock => json!({
-            "ops": [], "banned": [],
-            "whitelist": read_names("allowlist.json", "name"),
-            "seen": [],
-        }),
+        Edition::Bedrock if cfg.flavor == "betteraltay" => {
+            let ops: Vec<String> = std::fs::read_to_string(dir.join("ops.txt")).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
+            json!({ "ops": ops, "banned": [], "whitelist": [], "seen": [] })
+        }
+        Edition::Bedrock => {
+            let ops = crate::ops::operators(&dir);
+            json!({
+                "ops": ops.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+                "op_ids": ops.iter().map(|(_, i)| i).collect::<Vec<_>>(),
+                "banned": [],
+                "whitelist": read_names("allowlist.json", "name"),
+                "seen": crate::ops::seen(&dir).into_keys().collect::<Vec<_>>(),
+            })
+        }
     };
     Ok(Json(out))
 }
@@ -1486,4 +1619,18 @@ fn port_open(cfg: &ServerConfig) -> Option<bool> {
     let two = crate::flavors::bedrock_ports(cfg.edition, &cfg.flavor);
     let (a, b) = open_ports(if two { Edition::Bedrock } else { Edition::Java })?;
     Some(cfg.port >= a && cfg.port <= b && (!two || cfg.port < b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proxy_hint;
+
+    #[test]
+    fn proxy_hints() {
+        assert!(proxy_hint("waterdogpe", "op \"Ayoub Mcraft\"").unwrap().contains("Players tab"));
+        assert!(proxy_hint("waterdogpe", "list").unwrap().contains("wdlist"));
+        assert!(proxy_hint("waterdogpe", "server moded-server \"Ayoub Mcraft\"").unwrap().contains("spaces"));
+        assert!(proxy_hint("waterdogpe", "server moded-server Steve").is_none());
+        assert!(proxy_hint("bedrock", "op Steve").is_none());
+    }
 }

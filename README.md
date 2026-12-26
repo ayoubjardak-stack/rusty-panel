@@ -26,7 +26,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **Public status page** at `/#/status` for the servers you choose.
 - **Start, stop, restart and kill**, with a clean save-and-stop when the panel or Docker shuts down.
 - **Live console** in the browser, with command history (arrow keys).
-- **Players**: who's online, kick, op, ban (Java), whitelist or allowlist, and the ops, ban and whitelist lists.
+- **Players**: who's online, kick, op, ban (Java), whitelist or allowlist, and the ops, ban and whitelist lists. The **Operators** box works for Java, Bedrock and BetterAltay, and names with spaces work. On Bedrock you can add players who are offline: Rusty Panel keeps the list and makes them op again each time they join, so op stays even behind a WaterdogPE proxy, where Bedrock gets no Xbox ID and can't save it.
 - **File manager**: browse, edit text files (Ctrl+S saves), upload by drag and drop, download, rename, delete, new files and folders.
 - **Backups**: zip the whole server (the server is told to save first), download, restore and delete.
 - **Built-in add-on store**:
@@ -149,7 +149,7 @@ Settings come from environment variables:
 | Vanilla | Data packs | |
 | Velocity | Proxy plugins | Players join the proxy, which sends them to your other servers. |
 | Java + Bedrock | Plugins and data packs | Paper with Geyser, Floodgate, ViaVersion and ViaBackwards. Bedrock players join on the server's Bedrock port (UDP), Java players on its Java port. Geyser writes its settings on the first start, so restart the server once after that; Rusty Panel then sets the Bedrock port and Floodgate for you. Geyser needs an update for each new Minecraft version, so this type uses the newest Paper version Geyser works with (26.3 for now); Java players on newer versions still join through ViaVersion. |
-| WaterdogPE | WaterdogPE plugins (.jar) | A proxy for Bedrock players. Pick the Bedrock servers behind it in Config; players join the first one and move with `/server name`. Rusty Panel writes its config.yml, and turns off the Xbox sign-in check on the servers behind it (the proxy does that check), so don't forward those servers' own ports. Its own settings (server list message, name, max players, Xbox sign-in check) and its plugins are at the top of its Config tab. Plugins: browse CloudburstMC's WaterdogPE list, download the .jar there and upload it. |
+| WaterdogPE | WaterdogPE plugins (.jar) | A proxy for Bedrock players. Pick the Bedrock servers behind it in Config; players join the first one and move with `/server name`. Rusty Panel writes its config.yml, and turns off the Xbox sign-in check on the servers behind it (the proxy does that check), so don't forward those servers' own ports. Its own settings (server list message, name, max players, Xbox sign-in check), who can use `/server` (everyone by default, or players you name), its plugins and config.yml itself (shown without its comment lines) are in its Config tab. Plugins: browse CloudburstMC's WaterdogPE list, download the .jar there and upload it. |
 | BetterAltay | PocketMine plugins (.phar, API 3) | A Bedrock server written in PHP. Rusty Panel downloads BetterAltay.phar and the PHP it runs on. It follows Minecraft updates a little after Mojang. The Add-on store installs API 3 plugins from Poggit in one click. |
 | Pumpkin | None from the store | Written in Rust and still early: many game features are missing. Java and Bedrock players can both join: it gets a Java port and a Bedrock port. Pick the latest release or the nightly build. |
 

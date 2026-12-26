@@ -148,6 +148,9 @@ pub struct ServerConfig {
     /// WaterdogPE: everyone may use /server to switch servers.
     #[serde(default = "yes")]
     pub proxy_everyone_server: bool,
+    /// Players who may use /server on the proxy even when not everyone may.
+    #[serde(default)]
+    pub proxy_server_players: Vec<String>,
 }
 
 fn default_java() -> String {
@@ -234,6 +237,7 @@ impl ServerConfig {
             beta_apis: false,
             proxy_servers: Vec::new(),
             proxy_everyone_server: true,
+            proxy_server_players: Vec::new(),
         }
     }
 

@@ -13,6 +13,7 @@ mod flavors;
 mod install;
 mod java;
 mod nbt;
+mod ops;
 mod poggit;
 mod proxy;
 mod runtime;
@@ -149,6 +150,7 @@ pub fn router(state: AppState) -> Router {
         .route("/servers/{id}/command", post(api::command))
         .route("/servers/{id}/reinstall", post(api::reinstall))
         .route("/servers/{id}/beta-apis", get(api::beta_apis).post(api::enable_beta_apis))
+        .route("/servers/{id}/waterdog/config", get(api::waterdog_config).put(api::save_waterdog_config))
         .route("/servers/{id}/waterdog", get(api::waterdog_settings).put(api::save_waterdog_settings))
         .route("/servers/{id}/install-upload", post(api::install_upload))
         .route("/servers/{id}/cancel", post(api::cancel_install))

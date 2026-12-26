@@ -35,6 +35,8 @@ pub struct Runtime {
     edition: Mutex<Edition>,
     /// Server id and name, for webhooks.
     who: Mutex<(String, String)>,
+    /// The server's folder, where Bedrock players' Xbox IDs are remembered.
+    dir: Mutex<Option<std::path::PathBuf>>,
     /// Set when the panel asked the server to stop, so the exit isn't taken for a crash.
     stop_requested: std::sync::atomic::AtomicBool,
     /// Set by the Cancel button while a server is installing.
@@ -55,6 +57,7 @@ impl Runtime {
             started_at: Mutex::new(None),
             edition: Mutex::new(edition),
             who: Mutex::new((String::new(), String::new())),
+            dir: Mutex::new(None),
             stop_requested: std::sync::atomic::AtomicBool::new(false),
             cancel_install: std::sync::atomic::AtomicBool::new(false),
         }
@@ -82,6 +85,11 @@ impl Runtime {
     pub fn push(&self, line: impl Into<String>) {
         let line = line.into();
         let edition = *self.edition.lock().unwrap();
+        if edition == Edition::Bedrock && line.contains("Player connected: ") {
+            if let (Some((name, xuid)), Some(dir)) = (crate::ops::xuid_from_line(&line), self.dir.lock().unwrap().clone()) {
+                crate::ops::remember(&dir, &name, &xuid);
+            }
+        }
         if let Some(change) = parse_player_line(&line, edition) {
             let mut p = self.players.lock().unwrap();
             match change {
@@ -218,6 +226,9 @@ impl Manager {
         let rt = map.entry(cfg.id.clone()).or_insert_with(|| Arc::new(Runtime::new(cfg.edition))).clone();
         *rt.edition.lock().unwrap() = cfg.edition;
         *rt.who.lock().unwrap() = (cfg.id.clone(), cfg.name.clone());
+        if let Some(st) = crate::STATE.get() {
+            *rt.dir.lock().unwrap() = Some(st.server_dir(&cfg.id));
+        }
         rt
     }
 
@@ -420,7 +431,7 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
                 .get()
                 .map(|st| st.store.read(|d| cfg.proxy_servers.iter().filter_map(|id| d.servers.iter().find(|s| &s.id == id).map(|s| (s.name.clone(), s.port))).collect()))
                 .unwrap_or_default();
-            crate::proxy::prepare_waterdog(dir, cfg.port, &backends, cfg.proxy_everyone_server).map_err(|e| format!("Couldn't write WaterdogPE's config.yml: {e}"))?;
+            crate::proxy::prepare_waterdog(dir, cfg.port, &backends, cfg.proxy_everyone_server, &cfg.proxy_server_players).map_err(|e| format!("Couldn't write WaterdogPE's config.yml: {e}"))?;
             if backends.is_empty() {
                 rt.push("[Rusty Panel] No servers are picked for this proxy yet. Pick them in Config, under Servers behind this proxy.");
             } else {
@@ -512,6 +523,8 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
     };
     let ready_markers: Vec<String> = ready_markers.iter().map(|s| s.to_string()).collect();
     let r1 = rt.clone();
+    let bedrock_ops = cfg.edition == Edition::Bedrock && cfg.flavor == "bedrock";
+    let op_dir = dir.to_path_buf();
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -520,7 +533,13 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
                 r1.set_status(Status::Running);
                 continue;
             }
+            let reop = if bedrock_ops { crate::ops::spawned_name(&line) } else { None };
             r1.push(line);
+            if let Some(name) = reop.filter(|n| crate::ops::name_ops(&op_dir).iter().any(|o| o.eq_ignore_ascii_case(n))) {
+                let quoted = if name.contains(' ') { format!("\"{name}\"") } else { name.clone() };
+                r1.push(format!("[Rusty Panel] {name} is an operator in Rusty Panel, so they're made op again."));
+                let _ = r1.send_command(&format!("op {quoted}")).await;
+            }
         }
     });
     let r2 = rt.clone();
