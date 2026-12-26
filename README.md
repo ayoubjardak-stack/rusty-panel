@@ -2,7 +2,7 @@
 
 # Rusty Panel
 
-Website: https://rusty-panel.vercel.app
+Website: https://rusty-panel.vercel.app · What's new: [CHANGELOG.md](CHANGELOG.md)
 
 A web panel for running Minecraft servers, written in Rust. It runs **Java** and **Bedrock** servers side by side, in the style of Crafty Controller.
 
@@ -155,7 +155,7 @@ Settings come from environment variables:
 
 ## Java
 
-Each Java server gets the Java its Minecraft version needs: Java 25 for 26.1 and newer, 21 for 1.20.5 to 1.21.x, 17 for 1.18 to 1.20.4, and 8 for older versions. Java 25 comes with the Docker image. Rusty Panel downloads any other version (Eclipse Temurin from Adoptium) the first time a server needs it and keeps it in `data/java`. You can pick a version yourself in a server's **Config**.
+Each Java server gets the Java its Minecraft version needs (Velocity and WaterdogPE use the image's Java 25): Java 25 for 26.1 and newer, 21 for 1.20.5 to 1.21.x, 17 for 1.18 to 1.20.4, and 8 for older versions. Java 25 comes with the Docker image. Rusty Panel downloads any other version (Eclipse Temurin from Adoptium) the first time a server needs it and keeps it in `data/java`. You can pick a version yourself in a server's **Config**.
 
 ## CurseForge
 
@@ -191,9 +191,10 @@ The panel and its servers run as the `rusty` user inside the container, not root
 
 ## Releasing a new version
 
-1. Change `version` in `Cargo.toml`, run the tests, commit and push.
+1. Change `version` in `Cargo.toml`, add a section to `CHANGELOG.md`, run the tests, commit and push.
 2. Build and push the Docker image: `docker build -t ayoubmcraft/rustypanel:latest .` then `docker push ayoubmcraft/rustypanel:latest`.
-3. Change `version` in `public/version.json` in the rusty-panel-website repo (rusty-panel.vercel.app), and in `public/rusty-panel/version.json` on the ayoubcraft website for older panels, so panels show the update. When Geyser works with a newer Minecraft version, change `crossplay_max` there too (for example to `"26.4"`), and new Java + Bedrock servers use it without a new release.
+3. Change `version` in `public/version.json` in the rusty-panel-website repo (rusty-panel.vercel.app), and in `public/rusty-panel/version.json` on the ayoubcraft website for older panels, so panels show the update. Also change the version in `casaos-store/Apps/rusty-panel/docker-compose.yml`. When Geyser works with a newer Minecraft version, change `crossplay_max` there too (for example to `"26.4"`), and new Java + Bedrock servers use it without a new release.
+4. Make a GitHub release: on the repo's **Releases** page, **Draft a new release**, tag `vX.Y.Z`, and paste that version's part of `CHANGELOG.md`.
 
 ## License
 

@@ -59,8 +59,9 @@ pub fn wanted(cfg: &ServerConfig) -> Option<u32> {
 /// What "auto" picks for this server.
 pub fn auto(cfg: &ServerConfig) -> Option<u32> {
     match cfg.flavor.as_str() {
-        "pumpkin" | "bedrock" | "betteraltay" | "waterdogpe" => None,
-        "velocity" => Some(21),
+        // Proxies and non-Java servers use the image's own Java (25), the newest there is:
+        // current Velocity builds need Java 25 (class file 69).
+        "pumpkin" | "bedrock" | "betteraltay" | "waterdogpe" | "velocity" => None,
         _ => needed_for_minecraft(&cfg.version),
     }
 }
