@@ -529,13 +529,13 @@ x-casaos:
   index: /
   scheme: https
   port_map: "8000"
-  version: "0.7.4"
-  update_at: "2026-12-25"
+  version: "1.0.0"
+  update_at: "2026-12-26"
   release_notes:
     en_us: |-
-      Ports moved just above Crafty Controller's (Java 25601-25650, Bedrock 19233-19282), so both apps can run on one box. The new icon now shows in browser tabs too.
+      Operators box on the Players tab, /server works for everyone on WaterdogPE, config.yml can be edited in the proxy's Config tab, and bug fixes.
     en_US: |-
-      Ports moved just above Crafty Controller's (Java 25601-25650, Bedrock 19233-19282), so both apps can run on one box. The new icon now shows in browser tabs too.
+      Operators box on the Players tab, /server works for everyone on WaterdogPE, config.yml can be edited in the proxy's Config tab, and bug fixes.
   website: "https://rusty-panel.vercel.app"
   repo: "https://github.com/ayoubjardak-stack/rusty-panel"
   support: "https://github.com/ayoubjardak-stack/rusty-panel/issues"
