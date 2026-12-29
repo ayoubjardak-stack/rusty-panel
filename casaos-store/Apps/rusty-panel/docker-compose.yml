@@ -529,13 +529,13 @@ x-casaos:
   index: /
   scheme: https
   port_map: "8000"
-  version: "1.0.0"
-  update_at: "2026-12-26"
+  version: "1.0.1"
+  update_at: "2026-12-29"
   release_notes:
     en_us: |-
-      Operators box on the Players tab, /server works for everyone on WaterdogPE, config.yml can be edited in the proxy's Config tab, and bug fixes.
+      Velocity servers start again, now with Java 25. 1.0.0: Operators box on the Players tab, /server for everyone on WaterdogPE, editable config.yml.
     en_US: |-
-      Operators box on the Players tab, /server works for everyone on WaterdogPE, config.yml can be edited in the proxy's Config tab, and bug fixes.
+      Velocity servers start again, now with Java 25. 1.0.0: Operators box on the Players tab, /server for everyone on WaterdogPE, editable config.yml.
   website: "https://rusty-panel.vercel.app"
   repo: "https://github.com/ayoubjardak-stack/rusty-panel"
   support: "https://github.com/ayoubjardak-stack/rusty-panel/issues"
