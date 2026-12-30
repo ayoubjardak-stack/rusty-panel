@@ -4,6 +4,7 @@
 
 - **The license is now the GNU GPL version 3 only** (GPL-3.0-only) instead of MIT. [LICENSE](LICENSE) has the full text. Panel settings > About links to the source code on GitHub, and the first-time disclaimer says GPLv3, so everyone sees it once more.
 - Versions up to 1.2.0 were released under the MIT license. Copies of those versions that people already have stay under MIT. Everything from 1.2.1 on is GPLv3.
+- The bot starter code and the example extension stay under the MIT license, so bots and extensions built from them can use any license. Each folder has its own LICENSE file.
 - A **Docs** link at the bottom of the sidebar opens the guides on the Rusty Panel website. It stays in view when the server list is long.
 - Fixed: after `list uuids` was typed in a Java server's console, a player who then left still showed as online.
 

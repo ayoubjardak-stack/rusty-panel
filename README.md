@@ -276,3 +276,5 @@ The panel and its servers run as the `rusty` user inside the container, not root
 You can use it, share it and change it. If you share a changed version, or the panel itself, you must share its source code under the same license. It comes with no warranty.
 
 Versions up to 1.2.0 were released under the MIT license. Copies of those versions that people already have stay under MIT.
+
+The bot starter code (`src/starters/`) and the example extension (`examples/extensions/player-greeter/`) are under the **MIT license** instead, so the bots and extensions you build from them can use any license you like, closed or open. Each folder has its own LICENSE file.

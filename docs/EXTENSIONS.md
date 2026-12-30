@@ -197,3 +197,5 @@ Users, passwords, API keys, the Discord bot's token, bots' secrets and files, th
 ## Sharing it
 
 Send people the .zip, or put the files in a GitHub repo: the .zip from **Code > Download ZIP** can be added as it is. Write in your README which permissions you ask for and why.
+
+Your extension can use any license you like. The example extension, player-greeter, is under the MIT license, so you can copy from it freely as long as you keep its copyright line.
