@@ -347,9 +347,10 @@ async function loadVersion(refresh) {
 }
 function footHtml() {
   const v = state.version;
-  if (!v) return `Rusty Panel`;
+  const docsLink = `<a class="docs-link" href="https://rusty-panel.vercel.app/docs.html" target="_blank" rel="noopener" title="Guides on the Rusty Panel website">&#128214; Docs</a>`;
+  if (!v) return `${docsLink}<div>Rusty Panel</div>`;
   const update = v.update_available ? `<a class="update-pill" href="#/settings" title="See what's new and how to update">Update to ${esc(v.latest)}</a>` : "";
-  return `<div>Rusty Panel <span class="mono">v${esc(v.current)}</span></div>${update}<div class="copy">${esc(v.copyright)}</div>`;
+  return `${docsLink}<div>Rusty Panel <span class="mono">v${esc(v.current)}</span></div>${update}<div class="copy">${esc(v.copyright)}</div>`;
 }
 function aboutCard(v) {
   const when = v.checked_at ? new Date(Number(v.checked_at) * 1000).toLocaleString() : "";
@@ -366,7 +367,7 @@ function aboutCard(v) {
     <p style="margin:14px 0 6px">${status}</p>
     ${v.notes ? `<p class="muted small" style="margin:0 0 10px">${esc(v.notes)}</p>` : ""}
     ${v.update_available ? `<div class="note small">To update, run the install line again on the computer that runs Rusty Panel:<pre class="mono">curl -fsSL https://rusty-panel.vercel.app/install.sh | sh</pre>If you built it from the code with Docker Compose, run <span class="mono">git pull</span> and then <span class="mono">docker compose up -d --build</span> in its folder.</div>` : ""}
-    <p class="muted small" style="margin:12px 0 0">${esc(v.copyright)}. Free and open source under the ${esc(v.license)} license.</p></div>`;
+    <p class="muted small" style="margin:12px 0 0">${esc(v.copyright)}. Free and open source under the ${esc(v.license)} (GPLv3), with no warranty.${v.source ? ` <a href="${esc(v.source)}" target="_blank" rel="noopener">Source code on GitHub</a>.` : ""}</p></div>`;
 }
 
 // ---------- first-time disclaimer ----------
@@ -381,7 +382,7 @@ function showDisclaimer() {
       <ul>
         <li><b>Not an official Minecraft product.</b> Rusty Panel isn't made, approved or supported by Mojang or Microsoft. Minecraft is a trademark of Mojang AB.</li>
         <li><b>The Minecraft EULA applies.</b> Running a Minecraft server means you agree to the <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener">Minecraft End User License Agreement</a> and Mojang's server rules.</li>
-        <li><b>Use it at your own risk.</b> Rusty Panel is free, open source software under the MIT license, given "as is", with no warranty of any kind.</li>
+        <li><b>Use it at your own risk.</b> Rusty Panel is free, open source software under the GNU General Public License version 3 (GPLv3), given "as is", with no warranty of any kind. Its source code is on <a href="https://github.com/ayoubjardak-stack/rusty-panel" target="_blank" rel="noopener">GitHub</a>.</li>
         <li><b>The author isn't responsible for anything that happens.</b> That includes lost or broken worlds, lost data or backups, crashes, downtime, hacked servers, damage to your computer, or any other loss, however it happens. You are responsible for your servers and what happens on them.</li>
         <li><b>Back up often.</b> Make backups in the Backups tab and keep copies somewhere else, before updates and big changes.</li>
         <li><b>Add-ons come from other people.</b> Plugins, mods and add-ons from the store or uploads are made by third parties. Only install what you trust.</li>

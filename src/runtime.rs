@@ -260,7 +260,19 @@ pub fn parse_player_line(line: &str, edition: Edition) -> Option<PlayerChange> {
             // "There are 2 of a max of 20 players online: Steve, Alex"
             if msg.starts_with("There are ") && msg.contains("players online:") {
                 let list = msg.split_once("players online:").map(|(_, l)| l).unwrap_or("");
-                let names = list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+                // "list uuids" adds " (uuid)" after each name; keep the name alone.
+                let names = list
+                    .split(',')
+                    .map(|n| {
+                        let n = n.trim();
+                        match n.rsplit_once(" (") {
+                            Some((name, rest)) if rest.ends_with(')') => name.trim(),
+                            _ => n,
+                        }
+                    })
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
                 return Some(PlayerChange::List(names));
             }
             None
@@ -859,6 +871,12 @@ mod tests {
             ("list".into(), "Steve,Alex".into())
         );
         assert_eq!(names(parse_player_line("[12:00:01] [Server thread/INFO]: Done (3.2s)!", Edition::Java)).0, "none");
+        // "list uuids" puts each player's UUID after their name; the name alone must be kept,
+        // or that player's leave isn't matched later.
+        assert_eq!(
+            names(parse_player_line("[12:00:01] [Server thread/INFO]: There are 2 of a max of 20 players online: Steve (069a79f4-44e9-4726-a5be-fca90e38aaf5), Alex (853c80ef-3c37-49fd-aa49-938b674adae6)", Edition::Java)),
+            ("list".into(), "Steve,Alex".into())
+        );
     }
 
     #[test]

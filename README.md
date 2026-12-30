@@ -271,4 +271,8 @@ The panel and its servers run as the `rusty` user inside the container, not root
 
 ## License
 
-MIT, © 2026 Ayoub Jardak. See [LICENSE](LICENSE).
+© 2026 Ayoub Jardak. Rusty Panel is free software under the **GNU General Public License, version 3 only** (GPL-3.0-only). See [LICENSE](LICENSE) for the full text.
+
+You can use it, share it and change it. If you share a changed version, or the panel itself, you must share its source code under the same license. It comes with no warranty.
+
+Versions up to 1.2.0 were released under the MIT license. Copies of those versions that people already have stay under MIT.

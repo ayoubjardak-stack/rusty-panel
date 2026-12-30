@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1 (2026-12-30)
+
+- **The license is now the GNU GPL version 3 only** (GPL-3.0-only) instead of MIT. [LICENSE](LICENSE) has the full text. Panel settings > About links to the source code on GitHub, and the first-time disclaimer says GPLv3, so everyone sees it once more.
+- Versions up to 1.2.0 were released under the MIT license. Copies of those versions that people already have stay under MIT. Everything from 1.2.1 on is GPLv3.
+- A **Docs** link at the bottom of the sidebar opens the guides on the Rusty Panel website. It stays in view when the server list is long.
+- Fixed: after `list uuids` was typed in a Java server's console, a player who then left still showed as online.
+
 ## 1.2.0 (2026-12-30)
 
 - **Extensions.** Rusty Panel itself can now be extended, by anyone. An extension is a .zip with some JavaScript: it can greet players, react when a server crashes, run things on a timer, talk to a website, and add its own page to the panel's menu. Admins add them on the new **Extensions** page, turn them on or off, change their settings, see their log and remove them.

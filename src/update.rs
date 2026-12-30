@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COPYRIGHT: &str = "© 2026 Ayoub Jardak";
+/// Where anyone can get the source code, as the GPL asks.
+pub const SOURCE: &str = "https://github.com/ayoubjardak-stack/rusty-panel";
 /// Where the newest version is read: the Rusty Panel site first, then the old place on ayoubcraft.
 const DEFAULT_URLS: [&str; 2] = ["https://rusty-panel.vercel.app/version.json", "https://ayoubcraft.vercel.app/rusty-panel/version.json"];
 
@@ -121,7 +123,7 @@ pub struct VersionQuery {
 }
 
 pub async fn version(State(st): State<AppState>, _user: AuthUser, Query(q): Query<VersionQuery>) -> ApiResult<Json<Value>> {
-    let mut out = json!({ "current": VERSION, "copyright": COPYRIGHT, "license": "MIT", "checking": enabled() });
+    let mut out = json!({ "current": VERSION, "copyright": COPYRIGHT, "license": "GNU GPL version 3", "source": SOURCE, "checking": enabled() });
     if !enabled() {
         return Ok(Json(out));
     }

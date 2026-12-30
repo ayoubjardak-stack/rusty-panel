@@ -187,7 +187,7 @@ pub struct PublicUser {
 }
 
 /// Raise this when the disclaimer's text changes, so everyone sees it again.
-pub const DISCLAIMER_VERSION: u32 = 1;
+pub const DISCLAIMER_VERSION: u32 = 2;
 
 impl From<&User> for PublicUser {
     fn from(u: &User) -> Self {
