@@ -54,6 +54,7 @@ pub const JAVA: &[Flavor] = &[
 pub const BEDROCK: &[Flavor] = &[
     Flavor { id: "bedrock", label: "Bedrock Dedicated Server", group: "Game servers", addons: Addons::None, note: "Mojang's own Bedrock server. Add-ons, texture packs and worlds from the store." },
     Flavor { id: "betteraltay", label: "BetterAltay", group: "Game servers", addons: Addons::None, note: "A Bedrock server written in PHP (a PocketMine-MP fork) that runs PocketMine plugins. It follows Minecraft updates a little after Mojang. Put .phar plugins in the plugins folder in Files." },
+    Flavor { id: "pocketmine", label: "PocketMine-MP", group: "Game servers", addons: Addons::None, note: "A Bedrock server written in PHP, made for plugins: minigames, factions and more. It has no mobs or full survival like Mojang's server. The original project stopped in July 2026, so this is the Axolotl-PM team's version, which follows new Minecraft versions and runs the same plugins (API 5)." },
     Flavor { id: "waterdogpe", label: "WaterdogPE (proxy)", group: "Proxy", addons: Addons::None, note: "Joins several Bedrock servers behind one address. Players join the proxy and switch servers with /server. Pick the servers behind it in its Config." },
 ];
 
@@ -70,8 +71,17 @@ pub fn bedrock_ports(edition: crate::store::Edition, flavor: &str) -> bool {
     edition == crate::store::Edition::Bedrock || flavor == "waterdogpe"
 }
 
+/// The PocketMine API that a PHP Bedrock server's plugins are made for. None for every other type.
+pub fn php_api(flavor: &str) -> Option<u32> {
+    match flavor {
+        "betteraltay" => Some(3),
+        "pocketmine" => Some(5),
+        _ => None,
+    }
+}
+
 pub fn addons(flavor: &str) -> Addons {
-    if matches!(flavor, "bedrock" | "betteraltay" | "waterdogpe") {
+    if matches!(flavor, "bedrock" | "betteraltay" | "pocketmine" | "waterdogpe") {
         return Addons::None;
     }
     get(flavor).map(|f| f.addons).unwrap_or(Addons::Plugins)
@@ -170,7 +180,7 @@ pub async fn versions(http: &reqwest::Client, flavor: &str) -> Result<Vec<String
             mcs
         }
         "pumpkin" => vec!["latest".into(), "nightly".into()],
-        "waterdogpe" | "betteraltay" => vec!["latest".into()],
+        "waterdogpe" | "betteraltay" | "pocketmine" => vec!["latest".into()],
         _ => vec![],
     })
 }
@@ -559,23 +569,47 @@ pub async fn install_crossplay_plugins(http: &reqwest::Client, dir: &Path, rt: &
         download_file(http, &url, &plugins.join(file), rt).await.map_err(|e| format!("{project}: {e}"))?;
     }
     for slug in ["viaversion", "viabackwards"] {
-        let url = format!("{}/project/{slug}/version?loaders=%5B%22paper%22%5D", crate::addons::modrinth());
-        let versions = get_json(http, &url).await.map_err(|e| format!("{slug}: {e}"))?;
-        let (file_url, name) = crate::addons::pick_modrinth_file(&versions).ok_or_else(|| format!("{slug} has no file to download"))?;
-        let name = Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| format!("{slug}.jar"));
-        // Remove older copies so only one version loads.
-        if let Ok(rd) = std::fs::read_dir(&plugins) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().to_lowercase();
-                if n.starts_with(slug) && n.ends_with(".jar") {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
-        }
-        rt.push(format!("[Rusty Panel] Downloading {name}..."));
-        download_file(http, &file_url, &plugins.join(&name), rt).await.map_err(|e| format!("{slug}: {e}"))?;
+        install_modrinth(http, slug, &["paper"], None, &plugins, rt).await?;
     }
     Ok(())
+}
+
+/// Download a plugin from Modrinth into `plugins`, in place of an older copy. When none is marked
+/// for `minecraft` yet, the newest one is used, because most plugins work a version ahead.
+pub async fn install_modrinth(http: &reqwest::Client, slug: &str, loaders: &[&str], minecraft: Option<&str>, plugins: &Path, rt: &Runtime) -> Result<()> {
+    let base = format!("{}/project/{slug}/version?loaders={}", crate::addons::modrinth(), urlencoding::encode(&serde_json::to_string(loaders)?));
+    let mut found = None;
+    if let Some(mc) = minecraft {
+        let url = format!("{base}&game_versions={}", urlencoding::encode(&serde_json::to_string(&[mc])?));
+        found = newest_release(get_json(http, &url).await.map_err(|e| format!("{slug}: {e}"))?);
+    }
+    let marked = found.is_some() || minecraft.is_none();
+    if found.is_none() {
+        found = newest_release(get_json(http, &base).await.map_err(|e| format!("{slug}: {e}"))?);
+    }
+    let (file_url, name) = found.and_then(|v| crate::addons::pick_modrinth_file(&v)).ok_or_else(|| format!("{slug} has no file to download"))?;
+    let name = Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| format!("{slug}.jar"));
+    std::fs::create_dir_all(plugins)?;
+    // Remove older copies so only one version loads.
+    for e in std::fs::read_dir(plugins)?.flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        if n.starts_with(slug) && n.ends_with(".jar") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    rt.push(format!("[Rusty Panel] Downloading {name}..."));
+    download_file(http, &file_url, &plugins.join(&name), rt).await.map_err(|e| format!("{slug}: {e}"))?;
+    if !marked {
+        rt.push(format!("[Rusty Panel] {name} isn't marked for Minecraft {} yet. It's the newest one there is, so check the console for errors from it.", minecraft.unwrap_or("")));
+    }
+    Ok(())
+}
+
+/// Modrinth's version list with a full release in front, if there is one. None when it's empty.
+fn newest_release(v: Value) -> Option<Value> {
+    let list = v.as_array()?;
+    let pick = list.iter().find(|x| x["version_type"] == "release").or_else(|| list.first())?;
+    Some(Value::Array(vec![pick.clone()]))
 }
 
 /// Keep Geyser's settings in step with the panel: its Bedrock port, and Floodgate sign-in so
@@ -748,27 +782,7 @@ pub async fn install_betteraltay(http: &reqwest::Client, dir: &Path, port: u16, 
         let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
         let url = release_asset(&php, |n| n.contains("Linux") && n.contains(arch) && n.ends_with(".tar.gz")).ok_or("BetterAltay's PHP download for Linux wasn't found")?;
         rt.push("[Rusty Panel] Downloading the PHP that BetterAltay runs on (only the first time)...");
-        let tmp = dir.join("php-download.tar.gz");
-        download_file(http, &url, &tmp, rt).await?;
-        let d = dir.to_path_buf();
-        let t = tmp.clone();
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            let f = std::fs::File::open(&t)?;
-            let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
-            ar.set_preserve_permissions(true);
-            for entry in ar.entries()? {
-                let mut e = entry?;
-                // unpack_in refuses paths that leave the folder.
-                e.unpack_in(&d)?;
-            }
-            Ok(())
-        })
-        .await??;
-        let _ = std::fs::remove_file(&tmp);
-        if !dir.join("bin/php7/bin/php").exists() {
-            return Err("The PHP download didn't have bin/php7/bin/php in it".into());
-        }
-        rt.push("[Rusty Panel] PHP is ready.");
+        install_php(http, &url, dir, rt).await?;
     }
     let props = dir.join("server.properties");
     crate::runtime::set_properties(&props, &[("server-port", port.to_string())])?;
@@ -776,4 +790,169 @@ pub async fn install_betteraltay(http: &reqwest::Client, dir: &Path, port: u16, 
         crate::runtime::set_properties(&props, &[("motd", "A Rusty Panel server".into())])?;
     }
     Ok(tag)
+}
+
+/// Downloads the PHP of a PocketMine-like server and unpacks it in the server's bin folder.
+async fn install_php(http: &reqwest::Client, url: &str, dir: &Path, rt: &Runtime) -> Result<()> {
+    let tmp = dir.join("php-download.tar.gz");
+    download_file(http, url, &tmp, rt).await?;
+    let d = dir.to_path_buf();
+    let t = tmp.clone();
+    let unpacked = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        // An older PHP's extensions don't work with a newer PHP.
+        if d.join("bin/php7").exists() {
+            std::fs::remove_dir_all(d.join("bin/php7"))?;
+        }
+        let f = std::fs::File::open(&t)?;
+        let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+        ar.set_preserve_permissions(true);
+        for entry in ar.entries()? {
+            let mut e = entry?;
+            // unpack_in refuses paths that leave the folder.
+            e.unpack_in(&d)?;
+        }
+        Ok(())
+    })
+    .await?;
+    let _ = std::fs::remove_file(&tmp);
+    unpacked?;
+    if !dir.join("bin/php7/bin/php").exists() {
+        return Err("The PHP download didn't have bin/php7/bin/php in it".into());
+    }
+    rt.push("[Rusty Panel] PHP is ready.");
+    Ok(())
+}
+
+// ---------- PocketMine-MP ----------
+
+/// Who makes PocketMine-MP now. The original team (pmmp) stopped in July 2026 with Minecraft
+/// 26.30, and Bedrock only lets players join servers of their own version.
+const POCKETMINE: &str = "axolotl-pm";
+
+/// Which PHP is in the server's bin folder.
+const PHP_MARKER: &str = "bin/.rusty-php";
+
+/// A version number from a downloaded file, safe to use in an address.
+fn plain_version(v: &Value) -> Option<String> {
+    v.as_str().filter(|v| !v.is_empty() && v.len() < 24 && v.starts_with(|c: char| c.is_ascii_digit()) && v.chars().all(|c| c.is_ascii_digit() || c == '.')).map(String::from)
+}
+
+/// Installs PocketMine-MP: PocketMine-MP.phar, the PHP it needs, and its settings file. Returns the version.
+pub async fn install_pocketmine(http: &reqwest::Client, dir: &Path, port: u16, rt: &Runtime) -> Result<String> {
+    if !cfg!(target_arch = "x86_64") {
+        return Err("PocketMine-MP has no PHP download for ARM computers yet. BetterAltay and Mojang's Bedrock server are the other types.".into());
+    }
+    std::fs::create_dir_all(dir)?;
+    let base = std::env::var("GITHUB_URL").unwrap_or_else(|_| "https://github.com".into());
+    let raw = std::env::var("GITHUB_RAW_URL").unwrap_or_else(|_| "https://raw.githubusercontent.com".into());
+    let info = get_json(http, &format!("{base}/{POCKETMINE}/PocketMine-MP/releases/latest/download/build_info.json")).await?;
+    let version = plain_version(&info["base_version"]).ok_or("PocketMine-MP's release info has no version in it")?;
+    let php = plain_version(&info["php_version"]).ok_or("PocketMine-MP's release info doesn't say which PHP it needs")?;
+    let minecraft = plain_version(&info["mcpe_version"]).unwrap_or_default();
+    // PHP first: a new PocketMine-MP can need a newer PHP than the one that's there.
+    if std::fs::read_to_string(dir.join(PHP_MARKER)).map(|v| v.trim() != php).unwrap_or(true) || !dir.join("bin/php7/bin/php").exists() {
+        rt.push(format!("[Rusty Panel] Downloading PHP {php} for PocketMine-MP..."));
+        install_php(http, &format!("{base}/{POCKETMINE}/PHP-Binaries/releases/download/pm5-php-{php}-latest/PHP-{php}-Linux-x86_64-PM5.tar.gz"), dir, rt).await?;
+        std::fs::write(dir.join(PHP_MARKER), &php)?;
+    }
+    rt.push(format!("[Rusty Panel] Downloading PocketMine-MP {version}..."));
+    download_file(http, &format!("{base}/{POCKETMINE}/PocketMine-MP/releases/download/{version}/PocketMine-MP.phar"), &dir.join("PocketMine-MP.phar"), rt).await?;
+    // Its own settings file, so the port for players is right from the first start.
+    if !dir.join("pocketmine.yml").exists() {
+        if let Err(e) = download_file(http, &format!("{raw}/{POCKETMINE}/PocketMine-MP/{version}/resources/pocketmine.yml"), &dir.join("pocketmine.yml"), rt).await {
+            rt.push(format!("[Rusty Panel] Couldn't get pocketmine.yml ({e}). PocketMine-MP makes it at its first start: restart it once after that, so players can join."));
+        }
+    }
+    let props = dir.join("server.properties");
+    crate::runtime::set_properties(&props, &[("server-port", port.to_string())])?;
+    for (k, v) in [("motd", "A Rusty Panel server"), ("enable-ipv6", "off")] {
+        if crate::runtime::property(&props, k).is_none() {
+            crate::runtime::set_properties(&props, &[(k, v.into())])?;
+        }
+    }
+    if !minecraft.is_empty() {
+        rt.push(format!("[Rusty Panel] PocketMine-MP {version} is for players on Minecraft Bedrock {}.", minecraft.strip_prefix("1.").unwrap_or(&minecraft)));
+    }
+    Ok(version)
+}
+
+/// Before PocketMine-MP starts: send players' traffic through the server's second port, which
+/// Docker opens (it picks any port otherwise), and tell its PHP where its extensions are.
+pub fn prepare_pocketmine(dir: &Path, port: u16, public_ip: &str) -> std::io::Result<()> {
+    let path = dir.join("pocketmine.yml");
+    if let Ok(old) = std::fs::read_to_string(&path) {
+        let key = |k: &'static str| ["transport", "nethernet", k];
+        let second = port.saturating_add(1);
+        let mut text = crate::velocity::set_yaml(&old, &key("ice-udp-mux"), "true");
+        text = crate::velocity::set_yaml(&text, &key("port-range"), &format!("[{second}, {second}]"));
+        // Written like this only here, so a list the owner typed stays.
+        let ours = text.lines().any(|l| l.trim_start().starts_with("advertise-addresses: [\""));
+        if !public_ip.is_empty() {
+            text = crate::velocity::set_yaml(&text, &key("advertise-addresses"), &format!("[\"{public_ip}\"]"));
+        } else if ours {
+            text = crate::velocity::set_yaml(&text, &key("advertise-addresses"), "[]");
+        }
+        if text != old {
+            std::fs::write(&path, text)?;
+        }
+    }
+    let ini = dir.join("bin/php7/bin/php.ini");
+    let ext = std::fs::read_dir(dir.join("bin/php7/lib/php/extensions")).into_iter().flatten().flatten().find(|e| e.path().is_dir());
+    if let (Some(ext), Ok(old)) = (ext, std::fs::read_to_string(&ini)) {
+        let full = std::fs::canonicalize(ext.path())?;
+        let mut lines: Vec<&str> = old.lines().filter(|l| !l.trim_start().starts_with("extension_dir")).collect();
+        let line = format!("extension_dir=\"{}\"", full.display());
+        lines.push(&line);
+        let text = lines.join("\n") + "\n";
+        if text != old {
+            std::fs::write(&ini, text)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod pocketmine_tests {
+    use super::*;
+
+    #[test]
+    fn players_use_the_opened_port() {
+        let d = tempfile::tempdir().unwrap();
+        let yml = d.path().join("pocketmine.yml");
+        std::fs::write(&yml, "settings:\n  language: eng\ntransport:\n  #pick\n  name: nethernet,raknet\n  nethernet:\n    key-file: nethernet.key\n    ice-udp-mux: false\n\n    #range\n    port-range:\n\n    mtu: 1200\n    advertise-addresses:\n    #- 1.2.3.4\n    ice-servers:\n      #x\nworlds:\n  #a\n").unwrap();
+        let ext = d.path().join("bin/php7/lib/php/extensions/no-debug-zts-1");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::create_dir_all(d.path().join("bin/php7/bin")).unwrap();
+        std::fs::write(d.path().join("bin/php7/bin/php.ini"), "memory_limit=1024M\nextension_dir=\"/build\"\n").unwrap();
+        prepare_pocketmine(d.path(), 19140, "192.168.1.20").unwrap();
+        let t = std::fs::read_to_string(&yml).unwrap();
+        assert!(t.contains("    ice-udp-mux: true\n") && t.contains("    port-range: [19141, 19141]\n") && t.contains("    advertise-addresses: [\"192.168.1.20\"]\n"), "{t}");
+        assert!(t.contains("    mtu: 1200\n") && t.contains("  language: eng\n") && t.contains("    #- 1.2.3.4\n"));
+        let ini = std::fs::read_to_string(d.path().join("bin/php7/bin/php.ini")).unwrap();
+        assert!(ini.starts_with("memory_limit=1024M\n") && !ini.contains("/build") && ini.contains("no-debug-zts-1"));
+        // The address goes when it's emptied, and a second start changes nothing.
+        prepare_pocketmine(d.path(), 19140, "").unwrap();
+        let t = std::fs::read_to_string(&yml).unwrap();
+        assert!(t.contains("    advertise-addresses: []\n"));
+        prepare_pocketmine(d.path(), 19140, "").unwrap();
+        assert_eq!(t, std::fs::read_to_string(&yml).unwrap());
+    }
+
+    #[test]
+    fn a_list_the_owner_typed_is_replaced_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let yml = d.path().join("pocketmine.yml");
+        std::fs::write(&yml, "transport:\n  nethernet:\n    port-range:\n    - 1\n    - 2\n    mtu: 1200\n    advertise-addresses:\n      - 5.5.5.5\n").unwrap();
+        prepare_pocketmine(d.path(), 19140, "").unwrap();
+        let t = std::fs::read_to_string(&yml).unwrap();
+        assert!(t.contains("    port-range: [19141, 19141]\n    mtu: 1200\n    advertise-addresses:\n      - 5.5.5.5\n"), "{t}");
+    }
+
+    #[test]
+    fn odd_versions_are_refused() {
+        assert_eq!(plain_version(&serde_json::json!("5.53.1")).as_deref(), Some("5.53.1"));
+        for bad in ["", "../x", "5.1/../..", "v5", ".."] {
+            assert_eq!(plain_version(&serde_json::json!(bad)), None);
+        }
+    }
 }

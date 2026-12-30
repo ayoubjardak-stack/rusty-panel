@@ -16,11 +16,14 @@ fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
     let rt = st.manager.get(cfg);
     let status = rt.status();
     let pid = *rt.pid.lock().unwrap();
-    let (cpu, mem) = pid.map(|p| st.process_stats(p)).unwrap_or((0.0, 0));
+    let is_bot = cfg.edition == Edition::Bot;
+    let (cpu, mem) = pid.map(|p| if is_bot { st.group_stats(p) } else { st.process_stats(p) }).unwrap_or((0.0, 0));
     let players: Vec<String> = rt.players.lock().unwrap().iter().cloned().collect();
     let started_at = *rt.started_at.lock().unwrap();
-    let max_players = crate::runtime::property(&st.server_dir(&cfg.id).join("server.properties"), "max-players").and_then(|v| v.trim().parse::<u32>().ok());
+    let max_players = if is_bot { None } else { crate::runtime::property(&st.server_dir(&cfg.id).join("server.properties"), "max-players").and_then(|v| v.trim().parse::<u32>().ok()) };
     json!({
+        "bot_main": cfg.bot_main, "isolated": if is_bot { json!(crate::sandbox::available()) } else { Value::Null },
+        "discord": cfg.discord,
         "id": cfg.id, "name": cfg.name, "edition": cfg.edition, "flavor": cfg.flavor, "version": cfg.version,
         "port": cfg.port, "memory_mb": cfg.memory_mb, "java_args": cfg.java_args, "auto_start": cfg.auto_start,
         "created": cfg.created, "status": status, "cpu": cpu, "memory_used": mem, "players": players,
@@ -39,7 +42,7 @@ fn server_json(st: &AppState, cfg: &ServerConfig) -> Value {
         "port_open": port_open(cfg),
         "backup_exclude": cfg.backup_exclude, "backup_compress": cfg.backup_compress, "backup_before_update": cfg.backup_before_update,
         "java_version": cfg.java_version, "java_auto": crate::java::auto(cfg), "java_system": crate::java::system_major(),
-        "flavor_label": crate::flavors::get(&cfg.flavor).or_else(|| crate::flavors::get_bedrock(&cfg.flavor)).map(|f| f.label).unwrap_or(if cfg.edition == Edition::Bedrock { "Bedrock" } else { "Custom" }),
+        "flavor_label": crate::flavors::get(&cfg.flavor).or_else(|| crate::flavors::get_bedrock(&cfg.flavor)).or_else(|| crate::bots::get(&cfg.flavor)).map(|f| f.label).unwrap_or(if cfg.edition == Edition::Bedrock { "Bedrock" } else { "Custom" }),
     })
 }
 
@@ -66,9 +69,17 @@ pub struct NewServer {
     #[serde(default)]
     accept_eula: bool,
     bedrock_port: Option<u16>,
+    /// Bots: start with a small working example.
+    #[serde(default)]
+    example: bool,
 }
 
-fn check_port(st: &AppState, port: u16, except: Option<&str>) -> ApiResult<()> {
+/// Write down that the owner accepted Minecraft's EULA for this server.
+pub fn accept_eula(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::write(dir.join("eula.txt"), "# Accepted in Rusty Panel (https://aka.ms/MinecraftEULA)\neula=true\n")
+}
+
+pub fn check_port(st: &AppState, port: u16, except: Option<&str>) -> ApiResult<()> {
     if port < 1024 {
         return Err(AppError::bad("Pick a port from 1024 up"));
     }
@@ -111,7 +122,12 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
         return Err(AppError::bad("Give the server a name of up to 60 characters"));
     }
     let flavor = n.flavor.to_lowercase();
+    if n.edition == Edition::Bot {
+        let cfg = crate::bots::create(&st, name, &flavor, &n.version, n.memory_mb, n.example)?;
+        return Ok(Json(server_json(&st, &cfg)));
+    }
     let ok = match n.edition {
+        Edition::Bot => false,
         Edition::Java => crate::flavors::get(&flavor).is_some(),
         Edition::Bedrock => crate::flavors::get_bedrock(&flavor).is_some(),
     };
@@ -157,7 +173,7 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
     let dir = st.server_dir(&cfg.id);
     std::fs::create_dir_all(&dir)?;
     if cfg.edition == Edition::Java && flavor != "pumpkin" && flavor != "velocity" && flavor != "waterdogpe" {
-        std::fs::write(dir.join("eula.txt"), "# Accepted in Rusty Panel (https://aka.ms/MinecraftEULA)\neula=true\n")?;
+        accept_eula(&dir)?;
         set_properties(&dir.join("server.properties"), &[("server-port", port.to_string())])?;
     }
     st.store.write(|d| d.servers.push(cfg.clone()))?;
@@ -171,6 +187,11 @@ pub async fn create_server(State(st): State<AppState>, user: AuthUser, Json(n): 
 
 /// Download or update the server software in the background, showing progress in the console.
 pub fn start_install(st: &AppState, cfg: ServerConfig, version: String) {
+    start_install_with(st, cfg, version, vec![], false);
+}
+
+/// The same, then get plugins from Modrinth, and start the server if asked.
+pub fn start_install_with(st: &AppState, cfg: ServerConfig, version: String, plugins: Vec<&'static str>, start: bool) {
     let rt = st.manager.get(&cfg);
     rt.set_cancel(false);
     rt.set_status(Status::Installing);
@@ -187,8 +208,10 @@ pub fn start_install(st: &AppState, cfg: ServerConfig, version: String) {
             }
         }
         let result = match cfg.edition {
+            Edition::Bot => Err("Bots are set up another way".into()),
             Edition::Java => install::install_java(&st.http, &cfg.flavor, &version, &dir, cfg.port, &rt).await,
             Edition::Bedrock if cfg.flavor == "betteraltay" => crate::flavors::install_betteraltay(&st.http, &dir, cfg.port, &rt).await,
+            Edition::Bedrock if cfg.flavor == "pocketmine" => crate::flavors::install_pocketmine(&st.http, &dir, cfg.port, &rt).await,
             Edition::Bedrock => install::install_bedrock(&st.http, &dir, cfg.port, &rt).await,
         };
         match result {
@@ -198,8 +221,27 @@ pub fn start_install(st: &AppState, cfg: ServerConfig, version: String) {
                         s.version = exact.clone();
                     }
                 });
-                rt.push(format!("[Rusty Panel] Installed version {exact}. Press Start when you're ready."));
+                let minecraft = (cfg.flavor != "velocity").then_some(exact.as_str());
+                let loaders = crate::flavors::modrinth_loaders(&cfg.flavor);
+                for slug in plugins {
+                    if let Err(e) = crate::flavors::install_modrinth(&st.http, slug, loaders, minecraft, &dir.join("plugins"), &rt).await {
+                        if e.to_string() == crate::install::CANCELLED {
+                            rt.push("[Rusty Panel] Cancelled. The rest of the plugins weren't downloaded.");
+                            rt.set_status(Status::Stopped);
+                            return;
+                        }
+                        rt.push(format!("[Rusty Panel] Couldn't get the plugin {e}. The server works without it. You can add it later in the Add-on store."));
+                    }
+                }
+                rt.push(format!("[Rusty Panel] Installed version {exact}.{}", if start { "" } else { " Press Start when you're ready." }));
                 rt.emit("install", format!("Installed version {exact}."));
+                if start {
+                    rt.set_status(Status::Stopped);
+                    if let Ok(cfg) = st.server(&cfg.id) {
+                        let _ = st.manager.start(&cfg, &dir).await;
+                    }
+                    return;
+                }
             }
             Err(e) if e.to_string() == crate::install::CANCELLED => {
                 rt.push("[Rusty Panel] Install cancelled. You can start it again in Update Center.");
@@ -239,17 +281,28 @@ pub struct ServerUpdate {
     proxy_servers: Option<Vec<String>>,
     proxy_everyone_server: Option<bool>,
     proxy_server_players: Option<Vec<String>>,
+    bot_main: Option<String>,
 }
 
 pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(u): Json<ServerUpdate>) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
-    if let Some(p) = u.port {
+    let is_bot = st.server(&id)?.edition == Edition::Bot;
+    // A bot has no port unless it has a web page.
+    if let Some(p) = u.port.filter(|p| !(is_bot && *p == 0)) {
         check_port(&st, p, Some(&id))?;
     }
-    if let Some(list) = &u.proxy_servers {
+    let bot_main = u.bot_main.as_deref().map(crate::bots::check_main).transpose().map_err(AppError::bad)?;
+    if u.proxy_servers.is_some() && st.server(&id)?.flavor == "velocity" {
+        let cfg = st.server(&id)?;
+        let all = st.store.read(|d| d.servers.clone());
+        for x in u.proxy_servers.iter().flatten() {
+            let s = all.iter().find(|s| &s.id == x).ok_or_else(|| AppError::bad("Pick servers from the list"))?;
+            crate::velocity::check_backend(&cfg, s, &all).map_err(AppError::bad)?;
+        }
+    } else if let Some(list) = &u.proxy_servers {
         let cfg = st.server(&id)?;
         if cfg.flavor != "waterdogpe" {
-            return Err(AppError::bad("Only a WaterdogPE proxy has servers behind it"));
+            return Err(AppError::bad("Only a proxy has servers behind it"));
         }
         let bad = st.store.read(|d| list.iter().find(|x| *x == &id || !d.servers.iter().any(|s| &s.id == *x && s.edition == Edition::Bedrock)).cloned());
         if bad.is_some() {
@@ -317,7 +370,7 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
             s.port = p;
         }
         if let Some(m) = u.memory_mb {
-            s.memory_mb = m.clamp(512, 65536);
+            s.memory_mb = m.clamp(if is_bot { 64 } else { 512 }, 65536);
         }
         if let Some(a) = u.java_args {
             s.java_args = a;
@@ -325,11 +378,14 @@ pub async fn update_server(State(st): State<AppState>, user: AuthUser, Path(id):
         if let Some(a) = u.auto_start {
             s.auto_start = a;
         }
+        if let Some(v) = bot_main {
+            s.bot_main = v;
+        }
         if let Some(v) = u.exec_command {
             s.exec_command = v.trim().to_string();
         }
         if let Some(v) = u.stop_command {
-            s.stop_command = if v.trim().is_empty() { "stop".into() } else { v.trim().to_string() };
+            s.stop_command = if v.trim().is_empty() { if is_bot { crate::bots::STOP_SIGNAL.into() } else { "stop".into() } } else { v.trim().to_string() };
         }
         if let Some(v) = u.autostart_delay {
             s.autostart_delay = v.min(3600);
@@ -431,6 +487,18 @@ pub async fn power(State(st): State<AppState>, user: AuthUser, Path(id): Path<St
     let cfg = st.server(&id)?;
     let dir = st.server_dir(&id);
     match a.action.as_str() {
+        // Setting up a bot can take minutes, so the browser doesn't wait for it.
+        "start" | "restart" if cfg.edition == Edition::Bot => {
+            if a.action == "start" && st.manager.get(&cfg).status() != Status::Stopped {
+                return Err(AppError::conflict("The bot is already running or being set up"));
+            }
+            let (st, cfg, dir) = (st.clone(), cfg.clone(), dir.clone());
+            tokio::spawn(async move {
+                if st.manager.stop(&cfg, None).await.is_ok() {
+                    let _ = st.manager.start(&cfg, &dir).await;
+                }
+            });
+        }
         "start" => st.manager.start(&cfg, &dir).await.map_err(AppError::bad)?,
         "stop" => st.manager.stop(&cfg, None).await.map_err(AppError::bad)?,
         "restart" => {
@@ -619,6 +687,17 @@ pub struct ReinstallBody {
 pub async fn reinstall(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(b): Json<ReinstallBody>) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
     let cfg = st.server(&id)?;
+    if cfg.edition == Edition::Bot {
+        if st.manager.get(&cfg).status() != Status::Stopped {
+            return Err(AppError::conflict("Stop the bot before setting it up again"));
+        }
+        let mut cfg = cfg;
+        if !b.version.trim().is_empty() {
+            cfg.version = b.version.trim().to_string();
+        }
+        crate::bots::start_setup(&st, cfg.clone(), true);
+        return Ok(Json(server_json(&st, &cfg)));
+    }
     if cfg.flavor == "custom" {
         return Err(AppError::bad("Custom servers are updated by uploading a new server.jar in Files"));
     }
@@ -651,6 +730,7 @@ pub async fn cancel_install(State(st): State<AppState>, user: AuthUser, Path(id)
 /// Install server software from an uploaded file (a Bedrock server zip or a Java jar).
 pub async fn install_upload(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, mp: axum::extract::Multipart) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
+    crate::bots::guard(&st, &user, &id)?;
     let cfg = st.server(&id)?;
     let rt = st.manager.get(&cfg);
     // Read the upload first, so the browser gets a clear answer instead of a broken connection.
@@ -659,6 +739,15 @@ pub async fn install_upload(State(st): State<AppState>, user: AuthUser, Path(id)
     if rt.status() != Status::Stopped {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(AppError::conflict("Stop the server before installing new server files"));
+    }
+    if cfg.edition == Edition::Bot {
+        let (dir, s) = (st.server_dir(&id), saved.clone());
+        let placed = tokio::task::spawn_blocking(move || crate::bots::place_upload(&s, &dir)).await;
+        let _ = std::fs::remove_dir_all(&staging);
+        let n = placed??;
+        rt.push(format!("[Rusty Panel] Uploaded {n} {}.", if n == 1 { "file" } else { "files" }));
+        crate::bots::start_setup(&st, cfg.clone(), false);
+        return Ok(Json(server_json(&st, &cfg)));
     }
     let file = saved.first().cloned().ok_or_else(|| AppError::bad("Pick a file to upload"))?;
     rt.set_status(Status::Installing);
@@ -751,8 +840,13 @@ pub async fn player_action(State(st): State<AppState>, user: AuthUser, Path(id):
     if name.is_empty() || name.len() > 32 || name.contains(['\n', '\r']) {
         return Err(AppError::bad("That isn't a player name"));
     }
+    if cfg.edition == Edition::Bot {
+        return Err(AppError::bad("Bots have no players"));
+    }
     let quoted = if name.contains(' ') { format!("\"{name}\"") } else { name.to_string() };
-    let cmd = match (cfg.edition, p.action.as_str()) {
+    // PocketMine and BetterAltay use the same commands as Java servers.
+    let words = if crate::flavors::php_api(&cfg.flavor).is_some() { Edition::Java } else { cfg.edition };
+    let cmd = match (words, p.action.as_str()) {
         (_, "kick") => format!("kick {quoted}"),
         (_, "op") => format!("op {quoted}"),
         (_, "deop") => format!("deop {quoted}"),
@@ -826,15 +920,17 @@ pub async fn known_players(State(st): State<AppState>, user: AuthUser, Path(id):
             .collect()
     };
     let out = match cfg.edition {
+        Edition::Bot => json!({ "ops": [], "banned": [], "whitelist": [], "seen": [] }),
         Edition::Java => json!({
             "ops": read_names("ops.json", "name"),
             "banned": read_names("banned-players.json", "name"),
             "whitelist": read_names("whitelist.json", "name"),
             "seen": read_names("usercache.json", "name"),
         }),
-        Edition::Bedrock if cfg.flavor == "betteraltay" => {
-            let ops: Vec<String> = std::fs::read_to_string(dir.join("ops.txt")).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
-            json!({ "ops": ops, "banned": [], "whitelist": [], "seen": [] })
+        Edition::Bedrock if crate::flavors::php_api(&cfg.flavor).is_some() => {
+            // One name a line. In the ban list the date and reason follow it: "name|date|by|until|reason".
+            let names = |file: &str| -> Vec<String> { std::fs::read_to_string(dir.join(file)).unwrap_or_default().lines().map(|l| l.split('|').next().unwrap_or("").trim()).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect() };
+            json!({ "ops": names("ops.txt"), "banned": names("banned-players.txt"), "whitelist": names("white-list.txt"), "seen": [] })
         }
         Edition::Bedrock => {
             let ops = crate::ops::operators(&dir);
@@ -865,6 +961,9 @@ pub struct PropsBody {
 pub async fn put_properties(State(st): State<AppState>, user: AuthUser, Path(id): Path<String>, Json(b): Json<PropsBody>) -> ApiResult<Json<Value>> {
     user.require_server(&id)?;
     let cfg = st.server(&id)?;
+    if cfg.edition == Edition::Bot {
+        return Err(AppError::bad("Bots have no server.properties. Use the Variables tab."));
+    }
     let mut pairs: Vec<(&str, String)> = Vec::new();
     for (k, v) in &b.properties {
         if k.is_empty() || k.contains(['=', '\n', '\r']) || v.contains(['\n', '\r']) {
@@ -880,7 +979,7 @@ pub async fn put_properties(State(st): State<AppState>, user: AuthUser, Path(id)
 }
 
 pub async fn flavors(_user: AuthUser) -> Json<Value> {
-    Json(json!({ "java": crate::flavors::JAVA, "bedrock": crate::flavors::BEDROCK }))
+    Json(json!({ "java": crate::flavors::JAVA, "bedrock": crate::flavors::BEDROCK, "bot": crate::bots::LANGUAGES, "bot_examples": crate::bots::LANGUAGES.iter().filter(|l| crate::bots::has_starter(l.id)).map(|l| l.id).collect::<Vec<_>>(), "behind_velocity": crate::flavors::JAVA.iter().filter(|f| crate::velocity::can_be_behind(f.id)).map(|f| f.id).collect::<Vec<_>>() }))
 }
 
 pub async fn versions(State(st): State<AppState>, _user: AuthUser, Path(flavor): Path<String>) -> ApiResult<Json<Value>> {
@@ -909,7 +1008,11 @@ pub fn port_range(var: &str) -> Option<(u16, u16)> {
 
 /// The ports Docker opens for each edition, when the panel was told (see docker-compose.yml).
 fn open_ports(edition: Edition) -> Option<(u16, u16)> {
-    port_range(if edition == Edition::Java { "RUSTY_JAVA_PORTS" } else { "RUSTY_BEDROCK_PORTS" })
+    port_range(match edition {
+        Edition::Java => "RUSTY_JAVA_PORTS",
+        Edition::Bedrock => "RUSTY_BEDROCK_PORTS",
+        Edition::Bot => "RUSTY_EXTRA_PORTS",
+    })
 }
 
 /// Where the panel looks for a free port for a new server: the usual port when it is open,
@@ -1452,9 +1555,10 @@ fn finish_import(st: &AppState, name: String, edition: Edition, flavor: String, 
 }
 
 /// Copy a folder, keeping file modes.
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<u64> {
+fn copy_tree(from: &std::path::Path, to: &std::path::Path, skip: &[&str]) -> std::io::Result<u64> {
     let mut n = 0;
-    for entry in walkdir::WalkDir::new(from).follow_links(false).into_iter().filter_map(|e| e.ok()) {
+    let keep = |e: &walkdir::DirEntry| e.depth() != 1 || !skip.contains(&e.file_name().to_string_lossy().as_ref());
+    for entry in walkdir::WalkDir::new(from).follow_links(false).into_iter().filter_entry(keep).filter_map(|e| e.ok()) {
         let rel = entry.path().strip_prefix(from).unwrap_or(entry.path());
         let out = to.join(rel);
         if entry.file_type().is_dir() {
@@ -1537,7 +1641,7 @@ pub async fn import_server(State(st): State<AppState>, user: AuthUser, mut mp: a
                 return Err(AppError::bad("That folder isn't there any more"));
             }
             let d = dir.clone();
-            tokio::task::spawn_blocking(move || copy_tree(&src, &d)).await.map_err(|e| AppError::bad(e.to_string()))??;
+            tokio::task::spawn_blocking(move || copy_tree(&src, &d, &[])).await.map_err(|e| AppError::bad(e.to_string()))??;
         } else {
             return Err(AppError::bad("Pick a zip of the server folder, or a folder to import"));
         }
@@ -1580,7 +1684,20 @@ pub async fn clone_server(State(st): State<AppState>, user: AuthUser, Path(id): 
     let mut cfg = src.clone();
     cfg.id = uuid::Uuid::new_v4().to_string();
     cfg.name = if b.name.trim().is_empty() { format!("{} (copy)", src.name) } else { b.name.trim().to_string() }.chars().take(60).collect();
-    cfg.port = free_port(&st, cfg.edition);
+    if cfg.port > 0 {
+        cfg.port = free_port(&st, if cfg.flavor == "waterdogpe" { Edition::Bedrock } else { cfg.edition });
+    }
+    // Two bots with one token would answer everything twice, so the copy needs its own.
+    for v in cfg.bot_env.iter_mut().filter(|v| v.secret) {
+        v.value.clear();
+    }
+    cfg.bot_stamp.clear();
+    cfg.discord = None;
+    if cfg.flavor == "velocity" {
+        // A server can be behind one Velocity proxy only.
+        cfg.proxy_servers.clear();
+    }
+    let skip = if cfg.edition == Edition::Bot { crate::bots::REBUILT } else { &[] };
     if cfg.bedrock_port > 0 {
         cfg.bedrock_port = 0;
         cfg.bedrock_port = free_port(&st, Edition::Bedrock);
@@ -1591,15 +1708,20 @@ pub async fn clone_server(State(st): State<AppState>, user: AuthUser, Path(id): 
         j.id = uuid::Uuid::new_v4().to_string();
     }
     let (from, to) = (st.server_dir(&id), st.server_dir(&cfg.id));
-    let n = tokio::task::spawn_blocking(move || copy_tree(&from, &to)).await.map_err(|e| AppError::bad(e.to_string()))??;
+    let n = tokio::task::spawn_blocking(move || copy_tree(&from, &to, skip)).await.map_err(|e| AppError::bad(e.to_string()))??;
     let dir = st.server_dir(&cfg.id);
     if cfg.edition == Edition::Java {
         let _ = set_properties(&dir.join("server.properties"), &[("server-port", cfg.port.to_string())]);
-    } else {
+    } else if cfg.edition == Edition::Bedrock {
         let _ = set_properties(&dir.join("server.properties"), &[("server-port", cfg.port.to_string()), ("server-portv6", (cfg.port as u32 + 1).min(65535).to_string())]);
     }
     st.store.write(|d| d.servers.push(cfg.clone()))?;
-    st.manager.get(&cfg).push(format!("[Rusty Panel] Copied {n} files from {} onto port {}.", src.name, cfg.port));
+    let rt = st.manager.get(&cfg);
+    if cfg.edition == Edition::Bot {
+        rt.push(format!("[Rusty Panel] Copied {n} files from {}. Secret variables, like tokens, were left empty: fill them in, then press Start.", src.name));
+    } else {
+        rt.push(format!("[Rusty Panel] Copied {n} files from {} onto port {}.", src.name, cfg.port));
+    }
     Ok(Json(server_json(&st, &cfg)))
 }
 
@@ -1607,15 +1729,19 @@ pub async fn clone_server(State(st): State<AppState>, user: AuthUser, Path(id): 
 /// Server types that run Mojang's own server code, so the Minecraft EULA applies.
 /// Pumpkin, BetterAltay, Velocity and WaterdogPE are written by others.
 pub fn needs_eula(flavor: &str) -> bool {
-    !matches!(flavor, "pumpkin" | "betteraltay" | "velocity" | "waterdogpe")
+    !matches!(flavor, "pumpkin" | "betteraltay" | "pocketmine" | "velocity" | "waterdogpe")
 }
 
 pub fn behind_proxy(st: &AppState, id: &str) -> Vec<String> {
-    st.store.read(|d| d.servers.iter().filter(|p| p.flavor == "waterdogpe" && p.proxy_servers.iter().any(|x| x == id)).map(|p| p.name.clone()).collect())
+    st.store.read(|d| d.servers.iter().filter(|p| matches!(p.flavor.as_str(), "waterdogpe" | "velocity") && p.proxy_servers.iter().any(|x| x == id)).map(|p| p.name.clone()).collect())
 }
 
 /// Is the server's port inside the range Docker opens? None when the panel doesn't know the range.
 fn port_open(cfg: &ServerConfig) -> Option<bool> {
+    if cfg.edition == Edition::Bot {
+        let (a, b) = open_ports(Edition::Bot)?;
+        return Some(cfg.port == 0 || (a..=b).contains(&cfg.port));
+    }
     let two = crate::flavors::bedrock_ports(cfg.edition, &cfg.flavor);
     let (a, b) = open_ports(if two { Edition::Bedrock } else { Edition::Java })?;
     Some(cfg.port >= a && cfg.port <= b && (!two || cfg.port < b))

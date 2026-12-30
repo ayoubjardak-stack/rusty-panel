@@ -2,6 +2,7 @@
 //! Java: plugins and data packs from Modrinth. Bedrock: .mcaddon/.mcpack packs from
 //! GitHub releases in the panel's catalog, or uploaded by hand.
 
+use crate::flavors::php_api;
 use crate::auth::AuthUser;
 use crate::error::{upstream, ApiResult, AppError};
 use crate::runtime::property;
@@ -554,6 +555,7 @@ pub fn install_file(dir: &Path, edition: Edition, flavor: &str, kind: &str, name
     let fname = safe_file_name(name).ok_or("Bad file name")?;
     let lower = fname.to_lowercase();
     match edition {
+        Edition::Bot => Err("Bots don't take add-ons".into()),
         Edition::Java => {
             let target = if lower.ends_with(".jar") && kind != "datapack" {
                 java_target_dir(dir, jar_kind(flavor))
@@ -625,6 +627,7 @@ pub async fn sources(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
     let cf_kinds: Vec<Value> = crate::curseforge::kinds_for(&cfg).iter().map(|(k, label, _)| json!({ "id": k, "label": label })).collect();
     let mut out = Vec::new();
     match cfg.edition {
+        Edition::Bot => {}
         Edition::Java if cfg.flavor == "waterdogpe" => {
             out.push(json!({ "id": "cloudburst", "label": "CloudburstMC", "ready": true, "external": true, "kinds": [{ "id": "plugin", "label": "WaterdogPE plugins" }] }));
         }
@@ -634,15 +637,16 @@ pub async fn sources(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
                 out.push(json!({ "id": "modrinth", "label": "Modrinth", "ready": true, "kinds": kinds }));
             }
         }
-        Edition::Bedrock if cfg.flavor == "betteraltay" => {
-            out.push(json!({ "id": "poggit", "label": "Poggit", "ready": true, "kinds": [{ "id": "plugin", "label": "Plugins for BetterAltay" }] }));
+        Edition::Bedrock if php_api(&cfg.flavor).is_some() => {
+            let label = format!("Plugins for {}", if cfg.flavor == "pocketmine" { "PocketMine" } else { "BetterAltay" });
+            out.push(json!({ "id": "poggit", "label": "Poggit", "ready": true, "kinds": [{ "id": "plugin", "label": label }] }));
         }
         Edition::Bedrock => {
             out.push(json!({ "id": "catalog", "label": "Rusty Panel catalog", "ready": true, "kinds": [{ "id": "addon", "label": "Add-ons" }] }));
             out.push(json!({ "id": "vatonage", "label": "Vatonage", "ready": true, "external": true, "kinds": [{ "id": "addon", "label": "Add-ons and modpacks" }] }));
         }
     }
-    if !cf_kinds.is_empty() && cfg.flavor != "betteraltay" {
+    if !cf_kinds.is_empty() && php_api(&cfg.flavor).is_none() {
         let cf = json!({ "id": "curseforge", "label": "CurseForge", "ready": cf_ready, "proxy": cf_proxy, "kinds": cf_kinds });
         // Bedrock servers open the store on CurseForge; Java servers on Modrinth.
         if cfg.edition == Edition::Bedrock { out.insert(0, cf) } else { out.push(cf) }
@@ -669,7 +673,7 @@ pub async fn search(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
         return Ok(Json(crate::curseforge::search(&st, &cfg, &q.q, &q.kind, q.offset).await?));
     }
     if q.source == "poggit" {
-        return Ok(Json(crate::poggit::search(&st.http, &q.q, q.offset).await?));
+        return Ok(Json(crate::poggit::search(&st.http, &q.q, q.offset, php_api(&cfg.flavor).unwrap_or(5)).await?));
     }
     if q.source == "cloudburst" {
         return Ok(Json(crate::proxy::search_plugins(&st.http, &q.q, q.offset).await?));
@@ -678,6 +682,7 @@ pub async fn search(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
         return Ok(Json(crate::vatonage::search(&st.http, &q.q, q.offset).await?));
     }
     match cfg.edition {
+        Edition::Bot => Err(AppError::bad("Bots don't take add-ons")),
         Edition::Java => {
             let url = modrinth_search_url(&q.q, &q.kind, &cfg, q.offset);
             let v: Value = st.http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(upstream("Modrinth"))?.json().await.map_err(upstream("Modrinth"))?;
@@ -713,10 +718,10 @@ pub async fn install(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
     let dir = st.server_dir(&id);
     let rt = st.manager.get(&cfg);
     if b.source == "poggit" {
-        if cfg.flavor != "betteraltay" {
-            return Err(AppError::bad("Poggit plugins are for BetterAltay servers"));
-        }
-        let (name, bytes) = crate::poggit::download(&st.http, &b.id).await?;
+        let Some(api) = php_api(&cfg.flavor) else {
+            return Err(AppError::bad("Poggit plugins are for PocketMine and BetterAltay servers"));
+        };
+        let (name, bytes) = crate::poggit::download(&st.http, &b.id, api).await?;
         let target = dir.join("plugins");
         std::fs::create_dir_all(&target)?;
         std::fs::write(target.join(&name), &bytes)?;
@@ -734,6 +739,7 @@ pub async fn install(State(st): State<AppState>, user: AuthUser, AxPath(id): AxP
         return Ok(Json(json!({ "installed": installed.names, "hint": installed.hint })));
     }
     match cfg.edition {
+        Edition::Bot => Err(AppError::bad("Bots don't take add-ons")),
         Edition::Java => {
             if !b.id.chars().all(|c| c.is_ascii_alphanumeric()) {
                 return Err(AppError::bad("That isn't a Modrinth project"));
@@ -809,14 +815,14 @@ pub async fn upload(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
                     std::fs::copy(f, t.join(&fname))?;
                     names.push(fname);
                 }
-                Edition::Bedrock if cfg.flavor == "betteraltay" && lower.ends_with(".phar") => {
+                Edition::Bedrock if php_api(&cfg.flavor).is_some() && lower.ends_with(".phar") => {
                     let t = dir.join("plugins");
                     std::fs::create_dir_all(&t)?;
                     std::fs::copy(f, t.join(&fname))?;
                     names.push(fname);
                 }
-                Edition::Bedrock if cfg.flavor == "betteraltay" => {
-                    return Err(AppError::bad("BetterAltay takes PocketMine plugins as .phar files"));
+                Edition::Bedrock if php_api(&cfg.flavor).is_some() => {
+                    return Err(AppError::bad("PocketMine and BetterAltay take plugins as .phar files"));
                 }
                 Edition::Bedrock if lower.ends_with(".mcaddon") || lower.ends_with(".mcpack") || lower.ends_with(".zip") => {
                     let bytes = std::fs::read(f)?;
@@ -841,7 +847,8 @@ pub async fn installed(State(st): State<AppState>, user: AuthUser, AxPath(id): A
     let cfg = st.server(&id)?;
     let dir = st.server_dir(&id);
     let items: Vec<Value> = match cfg.edition {
-        Edition::Bedrock if cfg.flavor == "betteraltay" => {
+        Edition::Bot => vec![],
+        Edition::Bedrock if php_api(&cfg.flavor).is_some() => {
             let mut v = Vec::new();
             if let Ok(rd) = std::fs::read_dir(dir.join("plugins")) {
                 for e in rd.flatten() {
@@ -913,13 +920,14 @@ pub async fn remove(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPa
     let mut removed = 0;
     for one in &all {
         match cfg.edition {
+            Edition::Bot => return Err(AppError::bad("Bots don't take add-ons")),
             Edition::Java => {
                 let (kind, name) = one.split_once(':').ok_or_else(|| AppError::bad("Bad add-on id"))?;
                 let name = safe_file_name(name).ok_or_else(|| AppError::bad("Bad add-on id"))?;
                 let p = java_target_dir(&dir, if kind == "datapack" || kind == "mod" { kind } else { "plugin" }).join(name);
                 if p.is_dir() { std::fs::remove_dir_all(p)? } else { std::fs::remove_file(p).map_err(|_| AppError::not_found("Not installed"))? }
             }
-            Edition::Bedrock if cfg.flavor == "betteraltay" => {
+            Edition::Bedrock if php_api(&cfg.flavor).is_some() => {
                 let name = one.strip_prefix("phar:").and_then(safe_file_name).filter(|n| n.ends_with(".phar")).ok_or_else(|| AppError::bad("Bad add-on id"))?;
                 std::fs::remove_file(dir.join("plugins").join(name)).map_err(|_| AppError::not_found("Not installed"))?;
             }

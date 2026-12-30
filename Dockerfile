@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
 # Rusty Panel: build the Rust binary, then run it on a Java 25 image that can also run Bedrock.
+# Bots: Python and the build tools come with the image; Node.js, Rust and Go are downloaded by the
+# panel when a bot needs them.
 # Other Java versions (8, 11, 17, 21) are downloaded by the panel when a server needs them.
 FROM rust:1-slim-bookworm AS build
 WORKDIR /src
@@ -20,6 +22,7 @@ FROM eclipse-temurin:25-jre
 # curl brings libcurl, which the Bedrock Dedicated Server needs. tini forwards stop signals.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl tini unzip \
+      python3 python3-venv python3-dev git gcc g++ make libc6-dev pkg-config libssl-dev \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /rusty-panel /usr/local/bin/rusty-panel
 # The panel and its servers run as this user, not root (see docker-entrypoint.sh).

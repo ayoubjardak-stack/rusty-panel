@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0 (2026-12-30)
+
+- **Bots.** Rusty Panel now runs bots next to your Minecraft servers: Python, Node.js (JavaScript or TypeScript), Rust, Go, Java (.jar) and any other Linux program or script. Upload a .zip or the files, or start from a small Discord bot that works. Libraries are installed and Rust and Go projects are built for you.
+  - Each bot has its own Terminal, Variables, Files, Setup, Schedule, Backups, Config and Metrics, and restarts when it crashes.
+  - Tokens go in the Variables tab. A secret is never shown again, is hidden in the Terminal, and is left out of the bot's files and backups.
+  - A bot can only reach its own folder and the internet, not your servers' files, the panel's settings or other bots.
+  - Only admins create bots. Normal users get the bots you give them, with the same permissions as servers.
+- **Velocity network template.** One window makes a Velocity proxy and two Paper servers, connects them and installs the plugins you tick: LuckPerms, Maintenance, ViaVersion, ViaBackwards, EssentialsX, WorldEdit, WorldGuard, CoreProtect and Chunky.
+- **Servers behind a Velocity proxy** can be picked in the proxy's Config tab (Paper, Purpur, Leaf and Folia), like with WaterdogPE. Rusty Panel sets up Velocity's modern forwarding on both sides. **Start all** and **Stop all** buttons on the proxy.
+- **PocketMine-MP servers**, a new Bedrock server type for plugins. The original project stopped in July 2026 and doesn't work with today's Minecraft, so Rusty Panel installs the Axolotl-PM team's version, which follows new Minecraft versions. The Add-on store shows Poggit plugins made for its API (5).
+- BetterAltay's Players tab can ban players, and its whitelist buttons and backups use the right commands now.
+- **Discord link.** A new Discord tab links a server to a channel in your own Discord, with your own Discord bot: game chat in Discord, Discord messages in the game, who joins and leaves, and when the server starts, stops or crashes. `!status` in the channel shows who's playing. The panel talks to Discord itself, with no service in between.
+- Fixed: in the file manager, a link inside a server's folder that pointed at a file that didn't exist yet could be used to write outside the folder.
+- `panel.json` can now be read only by the panel's own user.
+- The Docker image has Python, Node.js's and Rust's build tools and git in it, so it is bigger: about 305 MB to download.
+
 ## 1.0.1 (2026-12-26)
 
 - Velocity now starts. Current Velocity builds need Java 25, but Rusty Panel gave them Java 21, so they stopped with "class file version 69.0". Velocity now uses the image's Java 25, like WaterdogPE.

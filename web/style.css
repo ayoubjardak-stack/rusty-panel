@@ -87,6 +87,7 @@ td.actions { text-align: right; white-space: nowrap; }
 .badge.stopped { background: rgba(224,85,97,.13); color: var(--red); }
 .badge.starting, .badge.stopping, .badge.installing { background: rgba(226,179,64,.15); color: var(--yellow); }
 .badge.java { background: rgba(232,116,59,.15); color: var(--accent-2); }
+.badge.bot { background: rgba(76,175,122,.15); color: var(--green); }
 .badge.bedrock { background: rgba(91,141,239,.15); color: var(--blue); }
 
 /* Buttons and forms */

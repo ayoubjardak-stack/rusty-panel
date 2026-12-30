@@ -44,6 +44,7 @@ pub fn start(st: AppState) {
     let _ = TX.set(tx);
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
+            crate::discord::on_event(&st, &ev);
             let hooks: Vec<Webhook> = st.store.read(|d| d.settings.webhooks.clone());
             for hook in hooks.into_iter().filter(|h| h.wants(&ev)) {
                 let http = st.http.clone();
@@ -160,6 +161,11 @@ pub fn describe(method: &str, path: &str) -> Option<(String, String)> {
     let server = if parts.first() == Some(&"servers") { parts.get(1).map(|s| s.to_string()).unwrap_or_default() } else { String::new() };
     let what = match (method, parts.as_slice()) {
         ("POST", ["servers"]) => "Created a server",
+        ("POST", ["networks"]) => "Created a Velocity network",
+        ("PUT", ["servers", _, "variables"]) => "Changed a bot's variables",
+        ("PUT", ["servers", _, "discord"]) => "Linked a server to Discord",
+        ("DELETE", ["servers", _, "discord"]) => "Unlinked a server from Discord",
+        ("PUT", ["discord"]) => "Changed the Discord bot",
         ("POST", ["import"]) => "Imported a server",
         ("PUT", ["servers", _]) => "Changed server config",
         ("DELETE", ["servers", _]) => "Deleted a server",

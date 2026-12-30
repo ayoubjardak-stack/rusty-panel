@@ -75,6 +75,36 @@ pub struct User {
 pub enum Edition {
     Java,
     Bedrock,
+    /// Not a Minecraft server: a bot or other program (see bots.rs). `flavor` is its language.
+    Bot,
+}
+
+/// A setting given to a bot as an environment variable, like DISCORD_TOKEN.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct EnvVar {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    /// Never sent to the browser again, and hidden in the console.
+    #[serde(default)]
+    pub secret: bool,
+}
+
+/// The Discord channel a server is linked to, and what goes through.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DiscordLink {
+    pub channel_id: String,
+    /// Shown in the panel, like "My Discord #survival".
+    #[serde(default)]
+    pub channel_name: String,
+    #[serde(default = "yes")]
+    pub chat_to_discord: bool,
+    #[serde(default = "yes")]
+    pub chat_to_game: bool,
+    #[serde(default = "yes")]
+    pub joins: bool,
+    #[serde(default = "yes")]
+    pub status: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -151,6 +181,17 @@ pub struct ServerConfig {
     /// Players who may use /server on the proxy even when not everyone may.
     #[serde(default)]
     pub proxy_server_players: Vec<String>,
+    /// Bots: the file that is started. Empty means Rusty Panel looks for it.
+    #[serde(default)]
+    pub bot_main: String,
+    /// Bots: environment variables, kept here and not in the bot's folder, so backups don't hold them.
+    #[serde(default)]
+    pub bot_env: Vec<EnvVar>,
+    /// Bots: a hash of the library list that was last installed.
+    #[serde(default)]
+    pub bot_stamp: String,
+    #[serde(default)]
+    pub discord: Option<DiscordLink>,
 }
 
 fn default_java() -> String {
@@ -238,6 +279,10 @@ impl ServerConfig {
             proxy_servers: Vec::new(),
             proxy_everyone_server: true,
             proxy_server_players: Vec::new(),
+            bot_main: String::new(),
+            bot_env: Vec::new(),
+            bot_stamp: String::new(),
+            discord: None,
         }
     }
 
@@ -280,6 +325,9 @@ pub struct Settings {
     pub max_backups: u32,
     #[serde(default)]
     pub webhooks: Vec<Webhook>,
+    /// Token of the owner's own Discord bot, for linking servers. Never sent to the browser.
+    #[serde(default)]
+    pub discord_token: String,
 }
 
 /// Sends server events to Discord or any address that takes JSON.
@@ -328,6 +376,7 @@ impl Default for Settings {
             default_memory_mb: default_memory(),
             max_backups: 0,
             webhooks: Vec::new(),
+            discord_token: String::new(),
         }
     }
 }
@@ -393,6 +442,12 @@ impl Store {
         };
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, text)?;
+        // It holds password hashes, keys and bot tokens, so only the panel's own user may read it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
     }

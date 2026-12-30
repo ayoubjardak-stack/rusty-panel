@@ -160,10 +160,12 @@ pub async fn make_backup(st: &AppState, cfg: &crate::store::ServerConfig) -> Res
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let rt = st.manager.get(cfg);
     let saves = !matches!(cfg.flavor.as_str(), "velocity" | "pumpkin");
-    let running = rt.status() == Status::Running && saves;
+    let running = rt.status() == Status::Running && saves && cfg.edition != Edition::Bot;
+    // PocketMine and BetterAltay use the same commands as Java servers.
+    let words = if crate::flavors::php_api(&cfg.flavor).is_some() { Edition::Java } else { cfg.edition };
     if running {
         // Ask the server to write everything to disk first.
-        match cfg.edition {
+        match words {
             Edition::Java => {
                 let _ = rt.send_command("save-off").await;
                 let _ = rt.send_command("save-all flush").await;
@@ -171,6 +173,7 @@ pub async fn make_backup(st: &AppState, cfg: &crate::store::ServerConfig) -> Res
             Edition::Bedrock => {
                 let _ = rt.send_command("save hold").await;
             }
+            Edition::Bot => {}
         }
         tokio::time::sleep(Duration::from_secs(4)).await;
     }
@@ -181,9 +184,10 @@ pub async fn make_backup(st: &AppState, cfg: &crate::store::ServerConfig) -> Res
     let (exclude, compress) = (cfg.backup_exclude.clone(), cfg.backup_compress);
     let result = tokio::task::spawn_blocking(move || zip_dir(&src, &dest, &exclude, compress)).await.map_err(|e| e.to_string())?;
     if running {
-        let _ = match cfg.edition {
+        let _ = match words {
             Edition::Java => rt.send_command("save-on").await,
             Edition::Bedrock => rt.send_command("save resume").await,
+            Edition::Bot => Ok(()),
         };
     }
     result.map_err(|e| e.to_string())?;

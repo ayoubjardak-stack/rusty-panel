@@ -1,11 +1,15 @@
-//! Rusty Panel: a web panel for Minecraft Java and Bedrock servers.
+//! Rusty Panel: a web panel for Minecraft Java and Bedrock servers, and bots.
+
+#![recursion_limit = "256"]
 
 mod addons;
 mod api;
 mod auth;
 mod background;
 mod backups;
+mod bots;
 mod curseforge;
+mod discord;
 mod error;
 mod events;
 mod files;
@@ -13,14 +17,17 @@ mod flavors;
 mod install;
 mod java;
 mod nbt;
+mod network;
 mod ops;
 mod poggit;
 mod proxy;
 mod runtime;
+mod sandbox;
 mod store;
 mod tls;
 mod update;
 mod vatonage;
+mod velocity;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::header;
@@ -71,6 +78,17 @@ impl Inner {
         let pid = Pid::from_u32(pid);
         sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
         sys.process(pid).map(|p| (p.cpu_usage(), p.memory())).unwrap_or((0.0, 0))
+    }
+    /// The same for a bot and everything it started, like a program run through npm.
+    pub fn group_stats(&self, pid: u32) -> (f32, u64) {
+        let mut all = vec![pid];
+        let mut i = 0;
+        while i < all.len() && all.len() < 200 {
+            let kids = std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", all[i])).unwrap_or_default();
+            all.extend(kids.split_whitespace().filter_map(|p| p.parse::<u32>().ok()));
+            i += 1;
+        }
+        all.into_iter().map(|p| self.process_stats(p)).fold((0.0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
     }
     /// Host CPU %, used and total memory bytes.
     pub fn host_stats(&self) -> (f32, u64, u64) {
@@ -132,6 +150,11 @@ pub fn router(state: AppState) -> Router {
         .route("/me/keys/{kid}", axum::routing::delete(auth::delete_key))
         .route("/permissions", get(auth::permissions))
         .route("/import", get(api::import_sources).post(api::import_server))
+        .route("/networks", get(network::options).post(network::create))
+        .route("/discord", get(discord::status).put(discord::save_token))
+        .route("/servers/{id}/discord", put(discord::link).delete(discord::unlink))
+        .route("/servers/{id}/discord/test", post(discord::test))
+        .route("/servers/{id}/variables", get(bots::variables).put(bots::save_variables))
         .route("/servers/{id}/clone", post(api::clone_server))
         .route("/webhooks", get(api::list_webhooks).post(api::add_webhook))
         .route("/webhooks/{wid}", axum::routing::put(api::update_webhook).delete(api::delete_webhook))
@@ -249,7 +272,7 @@ fn busy_router() -> Router {
 fn skip_on_import(rel: &std::path::Path) -> bool {
     let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
     match parts.first().map(String::as_str) {
-        Some("tmp") | Some("java") | Some("certs") => true,
+        Some("tmp") | Some("java") | Some("runtimes") | Some("certs") => true,
         Some("panel.json") if parts.len() == 1 => true,
         // servers/<id>/logs and servers/<id>/crash-reports
         Some("servers") => parts.len() >= 3 && (parts[2] == "logs" || parts[2] == "crash-reports"),
@@ -421,6 +444,7 @@ async fn main() {
     state.manager.set_crash_sender(crash_tx);
     background::start(state.clone(), crash_rx);
     events::start(state.clone());
+    discord::start(state.clone());
 
     // Start servers that are set to start with the panel, each after its own delay.
     for cfg in state.store.read(|d| d.servers.clone()).into_iter().filter(|s| s.auto_start) {

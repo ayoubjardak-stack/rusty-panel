@@ -4,7 +4,7 @@
 
 Website: https://rusty-panel.vercel.app · What's new: [CHANGELOG.md](CHANGELOG.md)
 
-A web panel for running Minecraft servers, written in Rust. It runs **Java** and **Bedrock** servers side by side, in the style of Crafty Controller.
+A web panel for running Minecraft servers, written in Rust. It runs **Java** and **Bedrock** servers side by side, in the style of Crafty Controller, and your **bots** next to them.
 
 ## Features
 
@@ -15,8 +15,11 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
   - Java + Bedrock (crossplay): a Paper server with Geyser, Floodgate, ViaVersion and ViaBackwards added for you, so Bedrock players and older Java versions can join. It gets a Java port and a Bedrock port.
   - Vanilla, the Velocity proxy, and Pumpkin (a server written in Rust that Java and Bedrock players can both join on two ports, still experimental)
   - Your own server jar
-  - Bedrock: Mojang's Bedrock Dedicated Server, and BetterAltay (a PHP Bedrock server that runs PocketMine plugins)
+  - Bedrock: Mojang's Bedrock Dedicated Server, and PocketMine-MP or BetterAltay (Bedrock servers written in PHP that run PocketMine plugins)
   - WaterdogPE: a proxy that joins Bedrock servers behind one address, with /server to switch
+- **Velocity network**: one window makes a Velocity proxy and two Paper servers, connects them and installs the plugins you tick. See [Velocity network](#velocity-network).
+- **Bots** in Python, Node.js, Rust, Go, Java or anything else that runs on Linux, with the same console, files, backups, schedules and crash restart as servers. See [Bots](#bots).
+- **Discord link**: chat between a server and a channel in your own Discord, with joins, leaves and the server's status. See [Link a server with your Discord](#link-a-server-with-your-discord).
 - **Server details** like Crafty: status, start time, uptime, CPU, memory, players, version and type.
 - **Schedules**: restart, start, stop, back up or send commands every few minutes, hours or days, or once after a delay, with the next run shown and an on/off switch. Players can get a 30 second warning first.
 - **Quick timers**: one click for "Restart every 24 hours", "Stop in 5 minutes", "Back up every day" and more, from the **Timers** button or the Schedule tab.
@@ -26,7 +29,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **Public status page** at `/#/status` for the servers you choose.
 - **Start, stop, restart and kill**, with a clean save-and-stop when the panel or Docker shuts down.
 - **Live console** in the browser, with command history (arrow keys).
-- **Players**: who's online, kick, op, ban (Java), whitelist or allowlist, and the ops, ban and whitelist lists. The **Operators** box works for Java, Bedrock and BetterAltay, and names with spaces work. On Bedrock you can add players who are offline: Rusty Panel keeps the list and makes them op again each time they join, so op stays even behind a WaterdogPE proxy, where Bedrock gets no Xbox ID and can't save it.
+- **Players**: who's online, kick, op, ban (Java), whitelist or allowlist, and the ops, ban and whitelist lists. The **Operators** box works for Java, Bedrock, PocketMine and BetterAltay, and names with spaces work. On Bedrock you can add players who are offline: Rusty Panel keeps the list and makes them op again each time they join, so op stays even behind a WaterdogPE proxy, where Bedrock gets no Xbox ID and can't save it.
 - **File manager**: browse, edit text files (Ctrl+S saves), upload by drag and drop, download, rename, delete, new files and folders.
 - **Backups**: zip the whole server (the server is told to save first), download, restore and delete.
 - **Built-in add-on store**:
@@ -107,7 +110,7 @@ Like Crafty, the panel opens wide port ranges, so you can run many servers:
 | The panel | 8000 |
 | Java servers | 25500 to 25600 (TCP). Covers 25565, Velocity's first-start port 25577 and RCON on 25575. |
 | Bedrock servers | 19132 to 19232 (UDP and TCP). Each Bedrock server uses its port and the next one. Newer Bedrock servers also need TCP on their port. |
-| Extra | 8100 to 8150 (TCP), for plugins with a web page like BlueMap (8100) or Dynmap (8123). |
+| Extra | 8100 to 8150 (TCP), for plugins with a web page like BlueMap (8100) or Dynmap (8123), and bots with a web page. |
 
 New servers get a free port from these ranges, and the create window shows them. To change the ranges, copy `.env.example` to `.env`, edit the numbers and run `docker compose up -d`.
 
@@ -138,6 +141,8 @@ Settings come from environment variables:
 | `RUSTY_DATA` | `./data` | Folder for servers, backups and `panel.json` |
 | `JAVA_BIN` | `java` | The Java program used to run Java servers |
 
+For bots, install Python 3 (with venv) for Python bots and a C compiler (`gcc`) for Rust ones. Bots are kept in their own folder on Linux only.
+
 ## Server types
 
 | Type | Add-ons | Notes |
@@ -147,11 +152,65 @@ Settings come from environment variables:
 | Fabric, Quilt | Mods and data packs | Quilt and Forge run their installer the first time, so this takes a minute. |
 | Forge, NeoForge | Mods and data packs | |
 | Vanilla | Data packs | |
-| Velocity | Proxy plugins | Players join the proxy, which sends them to your other servers. |
+| Velocity | Proxy plugins | Players join the proxy, which sends them to your other servers. Pick the Paper, Purpur, Leaf or Folia servers behind it in Config; players join the first one and move with `/server name`. |
 | Java + Bedrock | Plugins and data packs | Paper with Geyser, Floodgate, ViaVersion and ViaBackwards. Bedrock players join on the server's Bedrock port (UDP), Java players on its Java port. Geyser writes its settings on the first start, so restart the server once after that; Rusty Panel then sets the Bedrock port and Floodgate for you. Geyser needs an update for each new Minecraft version, so this type uses the newest Paper version Geyser works with (26.3 for now); Java players on newer versions still join through ViaVersion. |
 | WaterdogPE | WaterdogPE plugins (.jar) | A proxy for Bedrock players. Pick the Bedrock servers behind it in Config; players join the first one and move with `/server name`. Rusty Panel writes its config.yml, and turns off the Xbox sign-in check on the servers behind it (the proxy does that check), so don't forward those servers' own ports. Its own settings (server list message, name, max players, Xbox sign-in check), who can use `/server` (everyone by default, or players you name), its plugins and config.yml itself (shown without its comment lines) are in its Config tab. Plugins: browse CloudburstMC's WaterdogPE list, download the .jar there and upload it. |
+| PocketMine-MP | PocketMine plugins (.phar, API 5) | A Bedrock server written in PHP, made for plugins like minigames and factions; it has no mobs or full survival like Mojang's server. The original project ([pmmp](https://github.com/pmmp/PocketMine-MP)) stopped in July 2026 at Minecraft 26.30, so players on newer versions can't join it. Rusty Panel installs the version the [Axolotl-PM](https://github.com/axolotl-pm/PocketMine-MP) team keeps up to date, with the PHP it needs. It only takes players on the newest Minecraft, so press **Download and install latest** in Update Center after each Minecraft update. It uses its port (UDP and TCP) and the next one (UDP). If players can't join, put your PC's address in **Config > Public address**. For 64-bit PCs only (not ARM, like a Raspberry Pi). |
 | BetterAltay | PocketMine plugins (.phar, API 3) | A Bedrock server written in PHP. Rusty Panel downloads BetterAltay.phar and the PHP it runs on. It follows Minecraft updates a little after Mojang. The Add-on store installs API 3 plugins from Poggit in one click. |
 | Pumpkin | None from the store | Written in Rust and still early: many game features are missing. Java and Bedrock players can both join: it gets a Java port and a Bedrock port. Pick the latest release or the nightly build. |
+
+## Velocity network
+
+Press **Velocity network** in the sidebar or on the dashboard. Rusty Panel then:
+
+1. Downloads Velocity and two Paper servers (named Network, Lobby and Survival unless you change them).
+2. Installs the plugins you tick, from Modrinth. LuckPerms, Maintenance, ViaVersion, ViaBackwards, EssentialsX, WorldEdit, WorldGuard and CoreProtect are ticked for you; Chunky is there too.
+3. Connects them with Velocity's modern forwarding: it writes the servers in `velocity.toml`, makes the secret they share, and puts it in each Paper server's `config/paper-global.yml`.
+4. Starts all three, if you leave that ticked.
+
+Players join the proxy's port. The Paper servers only let in players who came through the proxy, so don't forward their ports. If a plugin has no build marked for your Minecraft version yet, Rusty Panel takes its newest one and says so in the Terminal.
+
+To add more servers, open the proxy's **Config**, tick them under **Servers behind this proxy**, save, and restart the proxy and those servers. An untick puts a server back to checking Minecraft accounts itself.
+
+LuckPerms keeps separate ranks on each server until you give all of them one shared database in its own config.
+
+## Bots
+
+Press **Create new bot**, pick the language, and start from the example or your own files (a .zip of the bot's folder, or its files). Rusty Panel installs what the bot needs in the bot's own folder:
+
+| Language | What runs | Setup |
+| --- | --- | --- |
+| Python | `main.py` or `bot.py` | Installs `requirements.txt` in a virtual environment. |
+| Node.js | The start script or main file in `package.json`, or `index.js` | Downloads Node.js, installs the libraries, and runs the build script if there is one (TypeScript). |
+| Rust | Your Cargo project | Downloads Rust and builds it. The first build takes a few minutes. |
+| Go | Your Go project | Downloads Go and builds it. |
+| Java (.jar) | The .jar | None. |
+| Other program | A Linux program or a `.sh` script | None. |
+
+For Rust and Go you can also upload a program that's already built for Linux. To run another file, write it in the bot's **Config**. Languages are downloaded once, kept in `data/runtimes` and shared by all bots.
+
+**Tokens** go in the bot's **Variables** tab, for example `DISCORD_TOKEN`, not in its code. The bot reads them from its environment. A value marked as a secret is never sent back to the browser, is hidden in the Terminal, and isn't in the bot's files or backups. Anyone who may change a bot's files could still make the bot print it another way, so give that permission only to people you trust.
+
+**What a bot can reach**: its own folder and the internet. Rusty Panel uses Landlock, a part of the Linux kernel (5.13 and newer), to keep bots away from your servers' files, the panel's settings and other bots. If your system doesn't have it, the bot's page says so, and only admins can change bots' files. Bots can still open connections to your home network, so run only code you trust.
+
+**A bot with a web page** gets a port in **Config** (from 8100 to 8150) and reads it from the `PORT` variable.
+
+Only admins can create bots. Normal users can be given a bot like a server, with the same permissions.
+
+## Link a server with your Discord
+
+The panel signs in to Discord with a bot that you own. Nothing goes through another service. You do this once:
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and press **New Application**.
+2. Open **Bot**, turn on **Message Content Intent**, and save. Without it, Discord messages can't show in the game.
+3. Press **Reset Token** and copy the token.
+4. In Rusty Panel, open a server's **Discord** tab, paste the token and save it.
+5. Press **Add the bot to your Discord server** and pick your Discord.
+6. Pick a channel and press **Link**. Do this step for each server. Several servers can share a channel.
+
+You choose what is sent: game chat, Discord messages in the game, joins and leaves, and starts, stops and crashes. `!status` in the channel shows if the server is on and who's playing. Players can't ping people or roles in your Discord from the game.
+
+The token is stored in `panel.json` and never shown again. Only admins can set up the link. Mojang's Bedrock server doesn't print chat in its console, so on Bedrock the link shows joins, leaves and status, and Discord messages in the game, but not game chat in Discord. Behind a Velocity proxy, link the Paper servers for chat.
 
 ## Java
 
@@ -170,7 +229,7 @@ Some CurseForge authors only allow downloads on the CurseForge site; for those, 
 - If the Bedrock download fails, open the server's **Update Center**, download the **Ubuntu (Linux)** Bedrock server zip from [minecraft.net](https://www.minecraft.net/en-us/download/server/bedrock) and upload it there.
 
 - On Windows, Docker Desktop reads and writes normal folders like `./data` through a slow bridge, so servers kept there install and start slowly. That's why the panel uses a Docker volume by default.
-- Creating a server that runs Mojang's code (Java servers like Vanilla or Paper, and Bedrock Dedicated Server) asks you to accept the [Minecraft EULA](https://aka.ms/MinecraftEULA). BetterAltay, Pumpkin, Velocity and WaterdogPE aren't Mojang's software, so they don't ask.
+- Creating a server that runs Mojang's code (Java servers like Vanilla or Paper, and Bedrock Dedicated Server) asks you to accept the [Minecraft EULA](https://aka.ms/MinecraftEULA). PocketMine-MP, BetterAltay, Pumpkin, Velocity and WaterdogPE aren't Mojang's software, so they don't ask.
 - Each user sees a disclaimer the first time they sign in (not an official Minecraft product, no warranty, the author isn't responsible for any loss, back up often) and accepts it once.
 - Bedrock add-ons that need experiments (like Beta APIs) only work in a world that had those experiments on when it was made. Make the world in Minecraft with them on, then upload the world folder to `worlds/` in Files.
 - Bedrock catalog entries must be public GitHub repos whose newest release has an `.mcaddon` or `.mcpack` file.

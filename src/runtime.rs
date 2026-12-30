@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc};
 
@@ -41,6 +41,62 @@ pub struct Runtime {
     stop_requested: std::sync::atomic::AtomicBool,
     /// Set by the Cancel button while a server is installing.
     cancel_install: std::sync::atomic::AtomicBool,
+    /// Bots: values that are hidden in the console, like tokens.
+    secrets: Mutex<Vec<String>>,
+}
+
+/// Lines from a program's output. Unlike tokio's own reader it takes text that isn't UTF-8, keeps
+/// only the end state of progress bars, and cuts very long lines so they can't fill the memory.
+pub struct Lines<R> {
+    r: BufReader<R>,
+}
+
+const MAX_LINE: usize = 16 * 1024;
+
+impl<R: AsyncRead + Unpin> Lines<R> {
+    pub fn new(r: R) -> Self {
+        Lines { r: BufReader::new(r) }
+    }
+
+    pub async fn next(&mut self) -> Option<String> {
+        let mut line: Vec<u8> = Vec::new();
+        loop {
+            let chunk = match self.r.fill_buf().await {
+                Ok(c) if !c.is_empty() => c,
+                _ if line.is_empty() => return None,
+                _ => break,
+            };
+            let end = chunk.iter().position(|b| *b == b'\n');
+            let take = end.unwrap_or(chunk.len()).min(MAX_LINE - line.len());
+            line.extend_from_slice(&chunk[..take]);
+            let whole = end == Some(take);
+            self.r.consume(take + whole as usize);
+            if whole || line.len() >= MAX_LINE {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&line);
+        let text = text.trim_end_matches('\r');
+        Some(text.rsplit('\r').next().unwrap_or(text).to_string())
+    }
+}
+
+#[cfg(unix)]
+pub const KILL: i32 = libc::SIGKILL;
+#[cfg(not(unix))]
+pub const KILL: i32 = 9;
+
+/// Send a signal to a bot and everything it started (they share a process group).
+pub fn signal_group(pid: Option<u32>, signal: i32) {
+    #[cfg(unix)]
+    if let Some(pid) = pid.filter(|p| *p > 1) {
+        // SAFETY: a plain system call. The group is the bot's own, made when it was started.
+        unsafe {
+            libc::kill(-(pid as i32), signal);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (pid, signal);
 }
 
 impl Runtime {
@@ -60,6 +116,7 @@ impl Runtime {
             dir: Mutex::new(None),
             stop_requested: std::sync::atomic::AtomicBool::new(false),
             cancel_install: std::sync::atomic::AtomicBool::new(false),
+            secrets: Mutex::new(Vec::new()),
         }
     }
 
@@ -70,7 +127,8 @@ impl Runtime {
     pub fn set_status(&self, s: Status) {
         let old = std::mem::replace(&mut *self.status.lock().unwrap(), s);
         if old == Status::Starting && s == Status::Running {
-            self.emit("start", "The server is up and players can join.");
+            let bot = *self.edition.lock().unwrap() == Edition::Bot;
+            self.emit("start", if bot { "The bot is running." } else { "The server is up and players can join." });
         }
         let _ = self.tx.send(format!("\u{1}status:{}", serde_json::to_value(s).unwrap().as_str().unwrap()));
     }
@@ -81,16 +139,18 @@ impl Runtime {
         crate::events::emit(kind, &id, &name, text);
     }
 
-    /// Add a line to the console history and send it to everyone watching.
+    /// Add a line to the console, and act on what it says: joins, leaves and chat.
     pub fn push(&self, line: impl Into<String>) {
-        let line = line.into();
+        let line = self.show(line);
         let edition = *self.edition.lock().unwrap();
         if edition == Edition::Bedrock && line.contains("Player connected: ") {
             if let (Some((name, xuid)), Some(dir)) = (crate::ops::xuid_from_line(&line), self.dir.lock().unwrap().clone()) {
                 crate::ops::remember(&dir, &name, &xuid);
             }
         }
-        if let Some(change) = parse_player_line(&line, edition) {
+        if let Some((name, text)) = parse_chat_line(&line, edition) {
+            self.emit("chat", crate::discord::chat_text(&name, &text));
+        } else if let Some(change) = parse_player_line(&line, edition) {
             let mut p = self.players.lock().unwrap();
             match change {
                 PlayerChange::Joined(n) => {
@@ -108,6 +168,16 @@ impl Runtime {
                 }
             }
         }
+    }
+
+    /// Add a line to the console history and send it to everyone watching. Returns the line as shown.
+    pub fn show(&self, line: impl Into<String>) -> String {
+        let mut line = line.into();
+        for s in self.secrets.lock().unwrap().iter() {
+            if line.contains(s.as_str()) {
+                line = line.replace(s.as_str(), "********");
+            }
+        }
         {
             let mut c = self.console.lock().unwrap();
             if c.len() >= CONSOLE_LINES {
@@ -115,7 +185,8 @@ impl Runtime {
             }
             c.push_back(line.clone());
         }
-        let _ = self.tx.send(line);
+        let _ = self.tx.send(line.clone());
+        line
     }
 
     pub fn history(&self) -> Vec<String> {
@@ -146,6 +217,7 @@ impl Runtime {
     }
 }
 
+#[derive(Debug, PartialEq)]
 pub enum PlayerChange {
     Joined(String),
     Left(String),
@@ -155,7 +227,19 @@ pub enum PlayerChange {
 /// Read joins and leaves from a console line.
 pub fn parse_player_line(line: &str, edition: Edition) -> Option<PlayerChange> {
     match edition {
+        Edition::Bot => None,
         Edition::Java => {
+            // Velocity: "[12:00:00 INFO]: [connected player] Ayub (/1.2.3.4:5) has connected"
+            if let Some((_, rest)) = line.split_once("]: [connected player] ") {
+                let (name, what) = rest.split_once(" (")?;
+                if what.contains(") has connected") {
+                    return valid_name(name).map(PlayerChange::Joined);
+                }
+                if what.contains(") has disconnected") {
+                    return valid_name(name).map(PlayerChange::Left);
+                }
+                return None;
+            }
             let msg = line.rsplit_once("]: ").map(|(_, m)| m).unwrap_or(line).trim();
             if let Some(n) = msg.strip_suffix(" joined the game") {
                 return valid_name(n).map(PlayerChange::Joined);
@@ -180,7 +264,12 @@ pub fn parse_player_line(line: &str, edition: Edition) -> Option<PlayerChange> {
         }
         Edition::Bedrock => {
             // BetterAltay: "12:00:00 Server|INFO > Ayub joined the game"
-            let msg = line.rsplit_once(" > ").map(|(_, m)| m).unwrap_or(line).trim();
+            // PocketMine: "[12:00:00.123] [Server thread/INFO]: Ayub joined the game"
+            let msg = php_message(line).unwrap_or(line).trim();
+            // Chat, which can say anything.
+            if msg.starts_with(['<', '[', '*']) && msg != line {
+                return None;
+            }
             if let Some(n) = msg.strip_suffix(" joined the game") {
                 return valid_name(n).map(PlayerChange::Joined);
             }
@@ -196,6 +285,26 @@ pub fn parse_player_line(line: &str, edition: Edition) -> Option<PlayerChange> {
             None
         }
     }
+}
+
+/// What PocketMine or BetterAltay says in a console line, after its time and level.
+fn php_message(line: &str) -> Option<&str> {
+    let pocketmine = line.starts_with('[').then(|| line.split_once("]: ")).flatten().filter(|(head, _)| head.contains("] ["));
+    pocketmine.or_else(|| line.split_once(" > ")).map(|(_, m)| m)
+}
+
+/// Read a chat message from a console line: (player, text). Bedrock Dedicated Server doesn't
+/// print chat, so it has none.
+pub fn parse_chat_line(line: &str, edition: Edition) -> Option<(String, String)> {
+    let msg = match edition {
+        Edition::Java => line.split_once("]: ").map(|(_, m)| m)?,
+        Edition::Bedrock => php_message(line)?,
+        Edition::Bot => return None,
+    };
+    let msg = msg.strip_prefix("[Not Secure] ").unwrap_or(msg);
+    let (name, text) = msg.strip_prefix('<')?.split_once("> ")?;
+    let text = text.trim();
+    if text.is_empty() { None } else { valid_name(name).map(|n| (n, text.to_string())) }
 }
 
 fn valid_name(n: &str) -> Option<String> {
@@ -257,6 +366,33 @@ impl Manager {
         rt.stop_requested.store(false, std::sync::atomic::Ordering::SeqCst);
         rt.set_cancel(false);
         let crash_tx = self.crash_tx.lock().unwrap().clone();
+        let mut cfg = cfg.clone();
+        let mut bot = None;
+        if cfg.edition == Edition::Bot {
+            rt.set_status(Status::Installing);
+            match crate::bots::prepare(&cfg, dir, &rt, false).await {
+                Ok(ready) => {
+                    if let Some(st) = crate::STATE.get() {
+                        crate::bots::save_result(st, &cfg.id, &ready);
+                    }
+                    bot = Some(ready);
+                    rt.set_status(Status::Starting);
+                }
+                Err(e) => {
+                    let cancelled = e.to_string() == crate::install::CANCELLED;
+                    rt.set_cancel(false);
+                    rt.push(if cancelled { "[Rusty Panel] Start cancelled.".to_string() } else { format!("[Rusty Panel] Could not start: {e}") });
+                    rt.set_status(Status::Stopped);
+                    return Err(e.to_string());
+                }
+            }
+            // The variables may have been changed while the bot was being built.
+            if let Some(now) = crate::STATE.get().and_then(|st| st.server(&cfg.id).ok()) {
+                cfg = now;
+            }
+        }
+        *rt.secrets.lock().unwrap() = crate::bots::secrets(&cfg);
+        let cfg = &cfg;
         let java = if cfg.edition == Edition::Java && cfg.flavor != "pumpkin" { crate::java::resolve(cfg, &rt).await } else { java_bin() };
         if rt.cancel_requested() {
             rt.set_cancel(false);
@@ -264,7 +400,7 @@ impl Manager {
             rt.set_status(Status::Stopped);
             return Err("cancelled".into());
         }
-        match spawn(cfg, dir, rt.clone(), crash_tx, &java).await {
+        match spawn(cfg, dir, rt.clone(), crash_tx, &java, bot).await {
             Ok(()) => Ok(()),
             Err(e) => {
                 rt.push(format!("[Rusty Panel] Could not start: {e}"));
@@ -286,15 +422,28 @@ impl Manager {
         let timeout = timeout.unwrap_or(Duration::from_secs(cfg.shutdown_timeout.clamp(5, 3600) as u64));
         rt.stop_requested.store(true, std::sync::atomic::Ordering::SeqCst);
         rt.set_status(Status::Stopping);
-        rt.push("[Rusty Panel] Stopping the server...");
+        let what = if cfg.edition == Edition::Bot { "bot" } else { "server" };
+        rt.push(format!("[Rusty Panel] Stopping the {what}..."));
         let stop_cmd = if cfg.stop_command.trim().is_empty() { "stop" } else { cfg.stop_command.trim() };
-        if rt.send_command(stop_cmd).await.is_err() {
+        let by_signal = cfg.edition == Edition::Bot && stop_cmd == crate::bots::STOP_SIGNAL;
+        let pid = *rt.pid.lock().unwrap();
+        if by_signal {
+            #[cfg(unix)]
+            signal_group(pid, libc::SIGINT);
+        } else if rt.send_command(stop_cmd).await.is_err() {
             rt.kill();
         }
-        let deadline = tokio::time::Instant::now() + timeout;
+        let started = tokio::time::Instant::now();
+        let deadline = started + timeout;
+        let mut asked_again = !by_signal;
         while rt.status() != Status::Stopped {
+            if !asked_again && started.elapsed() > timeout / 2 {
+                asked_again = true;
+                #[cfg(unix)]
+                signal_group(pid, libc::SIGTERM);
+            }
             if tokio::time::Instant::now() > deadline {
-                rt.push("[Rusty Panel] The server didn't stop in time, so it was killed.");
+                rt.push(format!("[Rusty Panel] The {what} didn't stop in time, so it was killed."));
                 rt.kill();
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 break;
@@ -341,11 +490,19 @@ pub fn split_command(line: &str) -> Vec<String> {
 /// The program and arguments Rusty Panel uses for this server type when no command is set.
 pub fn default_launch(cfg: &ServerConfig, dir: &Path) -> Result<Vec<String>, String> {
     match cfg.edition {
+        // Worked out by bots::prepare each time a bot starts.
+        Edition::Bot => Err("Bots are started another way".into()),
         Edition::Bedrock if cfg.flavor == "betteraltay" => {
             if !dir.join("BetterAltay.phar").exists() || !dir.join("bin/php7/bin/php").exists() {
                 return Err("The BetterAltay files are missing. Install them in Update Center.".into());
             }
             Ok(vec!["./bin/php7/bin/php".into(), "BetterAltay.phar".into(), "--no-wizard".into(), "--disable-ansi".into()])
+        }
+        Edition::Bedrock if cfg.flavor == "pocketmine" => {
+            if !dir.join("PocketMine-MP.phar").exists() || !dir.join("bin/php7/bin/php").exists() {
+                return Err("The PocketMine-MP files are missing. Install them in Update Center.".into());
+            }
+            Ok(vec!["./bin/php7/bin/php".into(), "PocketMine-MP.phar".into(), "--no-wizard".into(), "--disable-ansi".into()])
         }
         Edition::Bedrock => {
             let exe = if cfg!(windows) { "bedrock_server.exe" } else { "bedrock_server" };
@@ -417,9 +574,18 @@ fn build_command(cfg: &ServerConfig, dir: &Path, java: &str) -> Result<Command, 
     Ok(cmd)
 }
 
-async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Option<mpsc::UnboundedSender<CrashEvent>>, java: &str) -> Result<(), String> {
+/// Names and ports of the servers behind a proxy, in order.
+fn backends(cfg: &ServerConfig) -> Vec<(String, u16)> {
+    crate::STATE
+        .get()
+        .map(|st| st.store.read(|d| cfg.proxy_servers.iter().filter_map(|id| d.servers.iter().find(|s| &s.id == id).map(|s| (s.name.clone(), s.port))).collect()))
+        .unwrap_or_default()
+}
+
+async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Option<mpsc::UnboundedSender<CrashEvent>>, java: &str, bot: Option<crate::bots::Ready>) -> Result<(), String> {
     // Keep the port in the server's own settings in step with the panel's setting.
     match (cfg.edition, cfg.flavor.as_str()) {
+        (Edition::Bot, _) => {}
         (Edition::Java, "pumpkin") => {
             crate::flavors::set_toml_address(&dir.join("pumpkin.toml"), "networking.java", "address", cfg.port).map_err(|e| e.to_string())?;
             if cfg.bedrock_port > 0 {
@@ -427,10 +593,7 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
             }
         }
         (Edition::Java, "waterdogpe") => {
-            let backends: Vec<(String, u16)> = crate::STATE
-                .get()
-                .map(|st| st.store.read(|d| cfg.proxy_servers.iter().filter_map(|id| d.servers.iter().find(|s| &s.id == id).map(|s| (s.name.clone(), s.port))).collect()))
-                .unwrap_or_default();
+            let backends = backends(cfg);
             crate::proxy::prepare_waterdog(dir, cfg.port, &backends, cfg.proxy_everyone_server, &cfg.proxy_server_players).map_err(|e| format!("Couldn't write WaterdogPE's config.yml: {e}"))?;
             if backends.is_empty() {
                 rt.push("[Rusty Panel] No servers are picked for this proxy yet. Pick them in Config, under Servers behind this proxy.");
@@ -439,11 +602,12 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
             }
         }
         (Edition::Java, "velocity") => {
-            // Velocity writes velocity.toml on its first start; after that the panel keeps its port.
-            if dir.join("velocity.toml").exists() {
-                crate::flavors::set_toml_address(&dir.join("velocity.toml"), "", "bind", cfg.port).map_err(|e| e.to_string())?;
+            let backends = backends(cfg);
+            crate::velocity::prepare_proxy(dir, cfg.port, &backends).map_err(|e| format!("Couldn't write velocity.toml: {e}"))?;
+            if backends.is_empty() {
+                rt.push("[Rusty Panel] No servers are picked for this proxy. Pick them in Config, under Servers behind this proxy, or write them in velocity.toml yourself.");
             } else {
-                rt.push("[Rusty Panel] Velocity uses port 25577 on its first start. Restart it once and it will use the panel's port.");
+                rt.push(format!("[Rusty Panel] Servers behind this proxy: {}. Players join {} first.", backends.iter().map(|b| b.0.as_str()).collect::<Vec<_>>().join(", "), backends[0].0));
             }
         }
         _ => {
@@ -465,8 +629,9 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
                 // Behind a WaterdogPE proxy, the proxy checks Xbox sign-ins and this server takes
                 // players from it. Turned back on when it's no longer behind a proxy.
                 let behind = crate::STATE.get().map(|st| !crate::api::behind_proxy(st, &cfg.id).is_empty()).unwrap_or(false);
-                let key = if cfg.flavor == "betteraltay" { "xbox-auth" } else { "online-mode" };
-                let (off, on) = if cfg.flavor == "betteraltay" { ("off", "on") } else { ("false", "true") };
+                let php = crate::flavors::php_api(&cfg.flavor).is_some();
+                let key = if php { "xbox-auth" } else { "online-mode" };
+                let (off, on) = if php { ("off", "on") } else { ("false", "true") };
                 let marker = dir.join(".rusty-proxy-auth");
                 if behind {
                     pairs.push((key, off.to_string()));
@@ -478,7 +643,26 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
                     rt.push("[Rusty Panel] This server isn't behind a proxy any more, so it checks Xbox sign-ins itself again.");
                 }
             }
-            if cfg.edition == Edition::Bedrock && cfg.flavor != "betteraltay" {
+            if cfg.edition == Edition::Java && crate::velocity::can_be_behind(&cfg.flavor) {
+                let proxy = crate::STATE.get().and_then(|st| crate::velocity::proxy_of(st, &cfg.id));
+                let secret = proxy.as_ref().map(|p| crate::velocity::secret(&p.1)).transpose().map_err(|e| format!("Couldn't read the proxy's secret: {e}"))?;
+                match crate::velocity::prepare_backend(dir, secret.as_deref()).map_err(|e| format!("Couldn't connect this server to its proxy: {e}"))? {
+                    Some(true) => {
+                        pairs.push(("online-mode", "false".into()));
+                        rt.push(format!("[Rusty Panel] This server is behind the Velocity proxy {}. The proxy checks Minecraft accounts, and players can only join through it.", proxy.map(|p| p.0).unwrap_or_default()));
+                    }
+                    Some(false) => {
+                        pairs.push(("online-mode", "true".into()));
+                        rt.push("[Rusty Panel] This server isn't behind a proxy any more, so it checks Minecraft accounts itself again.");
+                    }
+                    None => {}
+                }
+            }
+            if cfg.flavor == "pocketmine" {
+                pairs.push(("server-portv6", (cfg.port as u32 + 1).min(65535).to_string()));
+                crate::flavors::prepare_pocketmine(dir, cfg.port, cfg.public_ip.trim()).map_err(|e| format!("Couldn't set up PocketMine-MP: {e}"))?;
+            }
+            if cfg.edition == Edition::Bedrock && crate::flavors::php_api(&cfg.flavor).is_none() {
                 pairs.push(("server-portv6", (cfg.port as u32 + 1).min(65535).to_string()));
                 // Newer Bedrock servers (NetherNet) also use a UDP port setting of their own.
                 if property(&props, "server-udp-ports").is_some() {
@@ -508,7 +692,13 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
         }
     }
 
-    let mut child = build_command(cfg, dir, java)?.spawn().map_err(|e| format!("{e}"))?;
+    let is_bot = cfg.edition == Edition::Bot;
+    let mut child = match &bot {
+        Some(ready) => crate::bots::start_command(cfg, dir, ready)?,
+        None => build_command(cfg, dir, java)?,
+    }
+    .spawn()
+    .map_err(|e| format!("{e}"))?;
     rt.players.lock().unwrap().clear();
     *rt.pid.lock().unwrap() = child.id();
     *rt.started_at.lock().unwrap() = Some(chrono::Utc::now().timestamp());
@@ -520,14 +710,15 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
     let ready_markers: &[&str] = match cfg.edition {
         Edition::Java => &["Done (", "For help, type \"help\"", "Started server", "Server started", "Listening on", "listening on"],
         Edition::Bedrock => &["Server started.", "Done ("],
+        Edition::Bot => &[],
     };
     let ready_markers: Vec<String> = ready_markers.iter().map(|s| s.to_string()).collect();
     let r1 = rt.clone();
     let bedrock_ops = cfg.edition == Edition::Bedrock && cfg.flavor == "bedrock";
     let op_dir = dir.to_path_buf();
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut lines = Lines::new(stdout);
+        while let Some(line) = lines.next().await {
             if r1.status() == Status::Starting && ready_markers.iter().any(|m| line.contains(m.as_str())) {
                 r1.push(line);
                 r1.set_status(Status::Running);
@@ -544,16 +735,17 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
     });
     let r2 = rt.clone();
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut lines = Lines::new(stderr);
+        while let Some(line) = lines.next().await {
             r2.push(line);
         }
     });
 
     // If a server never prints a line the panel knows, call it running after a while anyway.
+    // A bot has no such line, so it's running when it's still there after a moment.
     let r4 = rt.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(90)).await;
+        tokio::time::sleep(Duration::from_secs(if is_bot { 2 } else { 90 })).await;
         if r4.status() == Status::Starting {
             r4.set_status(Status::Running);
         }
@@ -563,27 +755,33 @@ async fn spawn(cfg: &ServerConfig, dir: &Path, rt: Arc<Runtime>, crash_tx: Optio
     *rt.kill_tx.lock().unwrap() = Some(kill_tx);
     let r3 = rt.clone();
     let server_id = cfg.id.clone();
+    let group = if is_bot { child.id() } else { None };
+    let what = if is_bot { "bot" } else { "server" };
+    let name = if is_bot { "Bot" } else { "Server" };
     tokio::spawn(async move {
         let code = tokio::select! {
             res = child.wait() => res.ok().and_then(|s| s.code()),
             _ = kill_rx.recv() => {
+                signal_group(group, KILL);
                 let _ = child.kill().await;
                 None
             }
         };
+        // End anything the bot started and left behind.
+        signal_group(group, KILL);
         *r3.stdin.lock().await = None;
         *r3.pid.lock().unwrap() = None;
         *r3.started_at.lock().unwrap() = None;
         *r3.kill_tx.lock().unwrap() = None;
         r3.players.lock().unwrap().clear();
         match code {
-            Some(c) => r3.push(format!("[Rusty Panel] Server stopped (exit code {c}).")),
-            None => r3.push("[Rusty Panel] Server stopped."),
+            Some(c) => r3.push(format!("[Rusty Panel] {name} stopped (exit code {c}).")),
+            None => r3.push(format!("[Rusty Panel] {name} stopped.")),
         }
         let asked = r3.stop_requested.swap(false, std::sync::atomic::Ordering::SeqCst);
         r3.set_status(Status::Stopped);
         if asked {
-            r3.emit("stop", "The server was stopped.");
+            r3.emit("stop", format!("The {what} was stopped."));
         }
         if !asked {
             if let Some(tx) = crash_tx {
@@ -658,6 +856,53 @@ mod tests {
             ("list".into(), "Steve,Alex".into())
         );
         assert_eq!(names(parse_player_line("[12:00:01] [Server thread/INFO]: Done (3.2s)!", Edition::Java)).0, "none");
+    }
+
+    #[test]
+    fn velocity_players() {
+        let l = |t: &str| names(parse_player_line(t, Edition::Java));
+        assert_eq!(l("[17:00:01 INFO]: [connected player] Ayub (/192.168.1.5:51234) has connected"), ("join".into(), "Ayub".into()));
+        assert_eq!(l("[17:00:09 INFO]: [connected player] Ayub (/192.168.1.5:51234) has disconnected"), ("left".into(), "Ayub".into()));
+        assert_eq!(l("[17:00:02 INFO]: [server connection] Ayub -> lobby has connected").0, "none");
+        assert_eq!(l("[17:00:02 INFO]: [connected player] Ayub (/1.2.3.4:5) executed command /server lobby").0, "none");
+    }
+
+    #[test]
+    fn chat_lines() {
+        let c = |t: &str, e| parse_chat_line(t, e);
+        let hi = Some(("Steve".to_string(), "hi <all>".to_string()));
+        assert_eq!(c("[12:00:01 INFO]: <Steve> hi <all>", Edition::Java), hi);
+        assert_eq!(c("[12:00:01] [Async Chat Thread - #0/INFO]: [Not Secure] <Steve> hi <all>", Edition::Java), hi);
+        assert_eq!(c("12:00:00 Server|INFO > <Steve> hi <all>", Edition::Bedrock), hi);
+        assert_eq!(c("[12:00:00.123] [Server thread/INFO]: <Steve> hi <all>", Edition::Bedrock), hi);
+        assert_eq!(c("[12:00:00.123] [Server thread/INFO]: <Steve> a > <Bob> b", Edition::Bedrock), Some(("Steve".into(), "a > <Bob> b".into())));
+        assert_eq!(c("[12:00:00.123] [Server thread/INFO]: Steve joined the game", Edition::Bedrock), None);
+        assert_eq!(c("[12:00:01 INFO]: Steve joined the game", Edition::Java), None);
+        assert_eq!(c("[12:00:01 INFO]: [Server] <not a player> x", Edition::Java), None);
+    }
+
+    #[test]
+    fn pocketmine_joins() {
+        let p = |t: &str| parse_player_line(t, Edition::Bedrock);
+        assert_eq!(p("[12:00:00.123] [Server thread/INFO]: Ayoub Mcraft joined the game"), Some(PlayerChange::Joined("Ayoub Mcraft".into())));
+        assert_eq!(p("[12:00:00.123] [Server thread/INFO]: Steve left the game"), Some(PlayerChange::Left("Steve".into())));
+        // Someone who types it in chat hasn't joined.
+        assert_eq!(p("[12:00:00.123] [Server thread/INFO]: <Steve> Bob joined the game"), None);
+        assert_eq!(p("12:00:00 Server|INFO > <Steve> x > Bob joined the game"), None);
+    }
+
+    #[tokio::test]
+    async fn odd_output() {
+        let mut data = b"one\r\n10%\r50%\r100%\nbad \xff byte\n".to_vec();
+        data.extend(vec![b'x'; MAX_LINE + 5]);
+        data.extend(b"\nlast");
+        let mut l = Lines::new(&data[..]);
+        let mut got = Vec::new();
+        while let Some(x) = l.next().await {
+            got.push(x);
+        }
+        assert_eq!(got[..3], ["one".to_string(), "100%".into(), "bad \u{fffd} byte".into()]);
+        assert_eq!((got[3].len(), got[4].as_str(), got[5].as_str()), (MAX_LINE, "xxxxx", "last"));
     }
 
     #[test]

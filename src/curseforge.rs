@@ -59,6 +59,7 @@ const MOD: Kind = ("mod", "Mods", &["mods"]);
 pub fn kinds_for(cfg: &ServerConfig) -> Vec<Kind> {
     use crate::flavors::Addons;
     match cfg.edition {
+        Edition::Bot => vec![],
         Edition::Bedrock => kinds(Edition::Bedrock).to_vec(),
         Edition::Java => match crate::flavors::addons(&cfg.flavor) {
             Addons::Plugins => vec![PLUGIN, DATAPACK],
@@ -71,6 +72,7 @@ pub fn kinds_for(cfg: &ServerConfig) -> Vec<Kind> {
 
 pub fn kinds(edition: Edition) -> &'static [Kind] {
     match edition {
+        Edition::Bot => &[],
         Edition::Java => &[PLUGIN, DATAPACK, MOD],
         Edition::Bedrock => &[
             ("addon", "Add-ons", &["addons", "add-ons"]),
@@ -120,6 +122,7 @@ fn edition_key(e: Edition) -> &'static str {
     match e {
         Edition::Java => "minecraft",
         Edition::Bedrock => "minecraft-bedrock",
+        Edition::Bot => "",
     }
 }
 

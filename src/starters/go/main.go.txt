@@ -1,0 +1,49 @@
+// A small Discord bot, made by Rusty Panel. Change it any way you like.
+// Put your bot's token in the Variables tab as DISCORD_TOKEN, then press Start.
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/bwmarrin/discordgo"
+)
+
+func main() {
+	token := os.Getenv("DISCORD_TOKEN")
+	if token == "" {
+		fmt.Println("No token yet. Open the Variables tab, fill in DISCORD_TOKEN and press Start again.")
+		return
+	}
+	bot, err := discordgo.New("Bot " + token)
+	if err != nil {
+		fmt.Println("Couldn't make the bot:", err)
+		return
+	}
+	bot.Identify.Intents = discordgo.IntentsGuilds
+	bot.AddHandler(func(s *discordgo.Session, r *discordgo.Ready) {
+		fmt.Printf("Signed in as %s, in %d Discord server(s).\n", r.User.Username, len(r.Guilds))
+		ping := &discordgo.ApplicationCommand{Name: "ping", Description: "Check that the bot is awake"}
+		if _, err := s.ApplicationCommandCreate(r.User.ID, "", ping); err != nil {
+			fmt.Println("Couldn't add the /ping command:", err)
+		}
+	})
+	bot.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
+		if i.Type == discordgo.InteractionApplicationCommand && i.ApplicationCommandData().Name == "ping" {
+			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{Content: "Pong!"},
+			})
+		}
+	})
+	if err := bot.Open(); err != nil {
+		fmt.Println("Couldn't connect to Discord:", err)
+		return
+	}
+	defer bot.Close()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	<-stop
+}

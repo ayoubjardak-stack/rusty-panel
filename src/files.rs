@@ -27,6 +27,10 @@ pub fn safe_join(root: &Path, rel: &str) -> ApiResult<PathBuf> {
     let root_c = root.canonicalize().map_err(|_| AppError::not_found("The server folder is missing"))?;
     let mut probe = out.clone();
     while !probe.exists() {
+        // A link to a file that isn't there yet would be followed when it's written.
+        if probe.is_symlink() {
+            return Err(AppError::bad("That path isn't allowed"));
+        }
         if !probe.pop() {
             break;
         }
@@ -101,6 +105,7 @@ pub struct WriteBody {
 }
 
 pub async fn write(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath<String>, Json(b): Json<WriteBody>) -> ApiResult<Json<serde_json::Value>> {
+    crate::bots::guard(&st, &user, &id)?;
     let root = server_root(&st, &user, &id)?;
     let p = safe_join(&root, &b.path)?;
     if p == root {
@@ -149,6 +154,9 @@ pub async fn save_multipart(dir: &Path, mut mp: Multipart) -> ApiResult<Vec<Path
             continue;
         }
         let dest = dir.join(&name);
+        if dest.is_symlink() {
+            std::fs::remove_file(&dest)?;
+        }
         let mut f = tokio::fs::File::create(&dest).await?;
         while let Some(chunk) = field.chunk().await.map_err(|e| AppError::bad(e.to_string()))? {
             f.write_all(&chunk).await?;
@@ -160,6 +168,7 @@ pub async fn save_multipart(dir: &Path, mut mp: Multipart) -> ApiResult<Vec<Path
 }
 
 pub async fn upload(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath<String>, Query(q): Query<PathQuery>, mp: Multipart) -> ApiResult<Json<serde_json::Value>> {
+    crate::bots::guard(&st, &user, &id)?;
     let root = server_root(&st, &user, &id)?;
     let dir = safe_join(&root, &q.path)?;
     let saved = save_multipart(&dir, mp).await?;
@@ -179,6 +188,7 @@ pub struct RenameBody {
 }
 
 pub async fn rename(State(st): State<AppState>, user: AuthUser, AxPath(id): AxPath<String>, Json(b): Json<RenameBody>) -> ApiResult<Json<serde_json::Value>> {
+    crate::bots::guard(&st, &user, &id)?;
     let root = server_root(&st, &user, &id)?;
     let from = safe_join(&root, &b.from)?;
     let to = safe_join(&root, &b.to)?;
@@ -223,6 +233,8 @@ mod tests {
         {
             std::os::unix::fs::symlink("/etc", root.join("link")).unwrap();
             assert!(safe_join(root, "link/passwd").is_err());
+            std::os::unix::fs::symlink("/tmp/rusty-not-there", root.join("dangling")).unwrap();
+            assert!(safe_join(root, "dangling").is_err());
         }
     }
 }

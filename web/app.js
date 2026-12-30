@@ -155,8 +155,11 @@ window.addEventListener("load", async () => { await loadLook(); router(); });
 // ---------- shell ----------
 async function shell(active, html) {
   try { state.servers = await api("GET", "/servers"); } catch { state.servers = []; }
-  const serverLinks = state.servers.map((s) =>
-    `<a href="#/server/${s.id}" class="${active === s.id ? "active" : ""}"><span class="dot ${s.status}"></span><span class="ellip">${esc(s.name)}</span></a>`).join("");
+  const isBot = (s) => s.edition === "bot";
+  const linkTo = (s) =>
+    `<a href="#/server/${s.id}" class="${active === s.id ? "active" : ""}"><span class="dot ${s.status}"></span><span class="ellip">${esc(s.name)}</span></a>`;
+  const serverLinks = state.servers.filter((s) => !isBot(s)).map(linkTo).join("");
+  const botLinks = state.servers.filter(isBot).map(linkTo).join("");
   $("#app").innerHTML = `
   <div class="layout">
     <aside class="sidebar">
@@ -169,8 +172,11 @@ async function shell(active, html) {
         <a href="#/audit" class="${active === "audit" ? "active" : ""}">&#128220; Audit log</a>` : ""}
         <a href="#/account" class="${active === "account" ? "active" : ""}">&#128273; My account</a>
         <div class="nav-servers"><div class="nav-title">Servers</div>
-          ${isAdmin() ? `<a href="#" id="nav-create">&#10133; Create new server</a><a href="#" id="nav-import">&#128229; Import a server</a>` : ""}
-          ${serverLinks || `<div class="muted small" style="padding:4px 22px">No servers yet</div>`}</div>
+          ${isAdmin() ? `<a href="#" id="nav-create">&#10133; Create new server</a><a href="#" id="nav-import">&#128229; Import a server</a><a href="#" id="nav-network">&#128279; Velocity network</a>` : ""}
+          ${serverLinks || `<div class="muted small" style="padding:4px 22px">No servers yet</div>`}
+          <div class="nav-title">Bots</div>
+          ${isAdmin() ? `<a href="#" id="nav-bot">&#10133; Create new bot</a>` : ""}
+          ${botLinks || `<div class="muted small" style="padding:4px 22px">No bots yet</div>`}</div>
       </nav>
       <div class="sidebar-foot" id="side-foot">${footHtml()}</div>
     </aside>
@@ -185,6 +191,8 @@ async function shell(active, html) {
     </div>
   </div>`;
   if ($("#nav-create")) $("#nav-create").onclick = (e) => { e.preventDefault(); createServerModal(); };
+  if ($("#nav-network")) $("#nav-network").onclick = (e) => { e.preventDefault(); networkModal(); };
+  if ($("#nav-bot")) $("#nav-bot").onclick = (e) => { e.preventDefault(); createBotModal(); };
   if ($("#nav-import")) $("#nav-import").onclick = (e) => { e.preventDefault(); importModal(); };
   loadVersion().then(() => { if ($("#side-foot")) $("#side-foot").innerHTML = footHtml(); });
   $("#logout").onclick = async () => { await run(() => api("POST", "/logout")); state.me = null; location.hash = "#/login"; };
@@ -255,26 +263,32 @@ async function drawProxyPlugins(s) {
   $$("[data-wdrm]").forEach((b) => (b.onclick = async () => { if (await confirmBox("Remove " + b.dataset.name + "?", "It's taken off the proxy. Restart the proxy afterwards.", "Remove")) { await run(() => api("POST", `/servers/${s.id}/addons/remove`, { ids: [b.dataset.wdrm] }), "Removed"); drawProxyPlugins(s); } }));
 }
 
+// Bedrock servers written in PHP, with PocketMine plugins and Java-like commands.
+const isPhp = (s) => ["betteraltay", "pocketmine"].includes(s.flavor);
+
 // WaterdogPE: which Bedrock servers are behind the proxy, and who may use /server.
 async function drawProxyOptions(s) {
   const box = $("#proxy-opts"); if (!box) return;
-  const all = (await api("GET", "/servers")).filter((x) => x.edition === "bedrock");
+  const vel = s.flavor === "velocity";
+  const [servers, flavors] = await Promise.all([api("GET", "/servers"), api("GET", "/flavors")]);
+  const all = servers.filter((x) => (vel ? x.edition === "java" && flavors.behind_velocity.includes(x.flavor) : x.edition === "bedrock"));
   const picked = (s.proxy_servers || []).filter((id) => all.some((x) => x.id === id));
   const order = [...picked, ...all.filter((x) => !picked.includes(x.id)).map((x) => x.id)];
   const byId = Object.fromEntries(all.map((x) => [x.id, x]));
   box.innerHTML = `<h2>Servers behind this proxy</h2>
-    <p class="muted small" style="margin:0 0 10px">Tick the Bedrock servers players can reach through this proxy. Players join the first one (your lobby), and move with <span class="mono">/server name</span>. Use the arrows to change the order.</p>
+    <p class="muted small" style="margin:0 0 10px">Tick the ${vel ? "Paper, Purpur, Leaf or Folia" : "Bedrock"} servers players can reach through this proxy. Players join the first one (your lobby), and move with <span class="mono">/server name</span>. Use the arrows to change the order.</p>
     ${all.length ? `<div class="addon-list" id="px-list">${order.map((id, i) => { const x = byId[id]; return `<label class="addon-row" data-id="${esc(id)}">
       <input type="checkbox" class="sel" ${picked.includes(id) ? "checked" : ""}>
       ${phIcon(x.name, "addon-icon ph")}
       <div class="addon-main"><div class="addon-name">${esc(x.name)} <span class="muted small mono">/server ${esc(proxyName(x.name))}</span></div>
         <div class="addon-desc">${esc(x.flavor_label)}, port ${x.port}</div></div>
       <button type="button" class="btn-sm btn-quiet" data-up title="Move up">&#8593;</button><button type="button" class="btn-sm btn-quiet" data-down title="Move down">&#8595;</button></label>`; }).join("")}</div>`
-      : `<div class="empty">No Bedrock servers yet. Make a Bedrock or BetterAltay server first.</div>`}
+      : `<div class="empty">${vel ? "No servers for it yet. Make a Paper server first." : "No Bedrock servers yet. Make a Bedrock, PocketMine or BetterAltay server first."}</div>`}
+    ${vel ? `<p class="muted small" style="margin:10px 0">Rusty Panel writes these servers in velocity.toml when the proxy starts, and connects them safely (Velocity's modern forwarding): the proxy checks Minecraft accounts, and the servers behind it only let players in who came through it. When you untick a server, it goes back to checking accounts itself at its next start.</p>` : `
     <label class="switch-row" style="margin-top:12px"><input type="checkbox" id="px-all" ${s.proxy_everyone_server ? "checked" : ""}><span class="switch"></span>Everyone can use /server to switch</label>
     <label style="display:block;margin-top:10px"><span><b>These players can always use /server</b> &nbsp;one name per line, spaces are fine. They can also see who's on with /wdlist.</span>
       <textarea id="px-players" rows="3" class="mono" placeholder="Ayoub Mcraft" style="width:100%;margin-top:4px">${esc((s.proxy_server_players || []).join("\n"))}</textarea></label>
-    <p class="muted small" style="margin:6px 0 10px">Behind the proxy, the proxy checks Xbox sign-ins, so Rusty Panel turns that check off on the servers you tick, at their next start, and back on if you untick them. Players should join through the proxy only, so don't forward those servers' own ports on your router.</p>
+    <p class="muted small" style="margin:6px 0 10px">Behind the proxy, the proxy checks Xbox sign-ins, so Rusty Panel turns that check off on the servers you tick, at their next start, and back on if you untick them. Players should join through the proxy only, so don't forward those servers' own ports on your router.</p>`}
     <button class="btn-primary" id="px-save">Save</button> <span class="muted small">Restart the proxy and the servers you changed afterwards.</span>`;
   const list = $("#px-list");
   if (list) {
@@ -288,7 +302,7 @@ async function drawProxyOptions(s) {
   }
   $("#px-save").onclick = async () => {
     const ids = list ? [...list.querySelectorAll(".addon-row")].filter((r) => r.querySelector(".sel").checked).map((r) => r.dataset.id) : [];
-    const r = await run(() => api("PUT", `/servers/${s.id}`, { proxy_servers: ids, proxy_everyone_server: $("#px-all").checked, proxy_server_players: $("#px-players").value.split("\n").map((x) => x.trim()).filter(Boolean) }), "Saved. Restart the proxy to use it.");
+    const r = await run(() => api("PUT", `/servers/${s.id}`, vel ? { proxy_servers: ids } : { proxy_servers: ids, proxy_everyone_server: $("#px-all").checked, proxy_server_players: $("#px-players").value.split("\n").map((x) => x.trim()).filter(Boolean) }), "Saved. Restart the proxy to use it.");
     if (r) { Object.assign(s, r); drawProxyOptions(s); }
   };
 }
@@ -431,20 +445,25 @@ async function pageDashboard() {
   await shell("dashboard", `
     <div class="stats" id="host-stats"></div>
     <div class="card">
-      <div class="card-head"><h2>Servers</h2>${isAdmin() ? `<button class="btn-primary" id="new-server">+ Create server</button>` : ""}</div>
+      <div class="card-head"><h2>Servers</h2>${isAdmin() ? `<div class="row"><button id="new-network" title="A proxy and two Paper servers with plugins, set up for you">Velocity network</button><button class="btn-primary" id="new-server">+ Create server</button></div>` : ""}</div>
       <div class="table-wrap" id="server-table"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Bots</h2>${isAdmin() ? `<button class="btn-primary" id="new-bot">+ Create bot</button>` : ""}</div>
+      <div class="table-wrap" id="bot-table"></div>
     </div>`);
   $("#crumb").textContent = "Dashboard";
-  if (isAdmin()) $("#new-server").onclick = createServerModal;
+  if (isAdmin()) { $("#new-server").onclick = createServerModal; $("#new-network").onclick = networkModal; $("#new-bot").onclick = createBotModal; }
   const draw = async () => {
-    const [sys, servers] = await Promise.all([api("GET", "/system"), api("GET", "/servers")]);
-    state.servers = servers;
-    servers.forEach(syncNavDot);
+    const [sys, everything] = await Promise.all([api("GET", "/system"), api("GET", "/servers")]);
+    state.servers = everything;
+    everything.forEach(syncNavDot);
+    const servers = everything.filter((s) => s.edition !== "bot"), bots = everything.filter((s) => s.edition === "bot");
     const memPct = sys.memory_total ? (sys.memory_used / sys.memory_total) * 100 : 0;
     $("#host-stats").innerHTML = `
       <div class="stat"><div class="label">Host CPU</div><div class="value">${sys.cpu.toFixed(0)}%</div><div class="bar"><div style="width:${Math.min(100, sys.cpu)}%"></div></div></div>
       <div class="stat"><div class="label">Host memory</div><div class="value">${fmtBytes(sys.memory_used)}</div><div class="muted small">of ${fmtBytes(sys.memory_total)}</div><div class="bar"><div style="width:${memPct}%"></div></div></div>
-      <div class="stat"><div class="label">Servers</div><div class="value">${sys.servers}</div><div class="muted small">${sys.running} running</div></div>
+      <div class="stat"><div class="label">${bots.length ? "Servers and bots" : "Servers"}</div><div class="value">${sys.servers}</div><div class="muted small">${sys.running} running</div></div>
       <div class="stat"><div class="label">Players online</div><div class="value">${servers.filter((s) => s.count_players).reduce((n, s) => n + s.players.length, 0)}</div></div>`;
     $("#server-table").innerHTML = servers.length ? `<table>
       <thead><tr><th>Name</th><th>Status</th><th>Type</th><th>Players</th><th>CPU</th><th>Memory</th><th>Port</th><th></th></tr></thead>
@@ -459,6 +478,15 @@ async function pageDashboard() {
         <td class="actions">${powerButtons(s, true)}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">No servers yet. ${isAdmin() ? "Press <b>Create server</b> to make your first one." : "Ask an admin to give you a server."}</div>`;
     bindPower($("#server-table"), draw);
+    $("#bot-table").innerHTML = bots.length ? `<table>
+      <thead><tr><th>Name</th><th>Status</th><th>Language</th><th>CPU</th><th>Memory</th><th></th></tr></thead>
+      <tbody>${bots.map((s) => `<tr>
+        <td><a href="#/server/${s.id}"><b>${esc(s.name)}</b></a></td><td>${badge(s.status)}</td>
+        <td><span class="muted">${esc(langName(s))}</span></td>
+        <td>${s.status === "running" ? s.cpu.toFixed(0) + "%" : "-"}</td><td>${s.memory_used ? fmtBytes(s.memory_used) : "-"}</td>
+        <td class="actions">${powerButtons(s, true)}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">No bots yet. ${isAdmin() ? "A bot can be a Discord bot or any other program, in Python, Node.js, Rust, Go or Java." : ""}</div>`;
+    bindPower($("#bot-table"), draw);
   };
   await draw();
   every(4000, () => draw().catch(() => {}));
@@ -471,7 +499,7 @@ function powerButtons(s, small = false) {
     ${s.status === "running" || s.status === "starting" ? `<button class="${c}btn-yellow" data-power="restart" data-id="${s.id}">&#8635; Restart</button>
     <button class="${c}btn-red" data-power="stop" data-id="${s.id}">&#9632; Stop</button>` : ""}
     ${busy && s.status !== "installing" ? `<button class="${c}" data-power="kill" data-id="${s.id}" title="Force the process to end">Kill</button>` : ""}
-    ${s.status === "installing" || s.status === "starting" ? `<button class="${c}btn-red" data-cancel="${s.id}" title="Stop the download">&#10005; Cancel ${s.status === "installing" ? "download" : "start"}</button>` : ""}`;
+    ${s.status === "installing" || s.status === "starting" ? `<button class="${c}btn-red" data-cancel="${s.id}" title="Stop it">&#10005; Cancel ${s.status === "starting" ? "start" : s.edition === "bot" ? "setup" : "download"}</button>` : ""}`;
 }
 function bindPower(root, after) {
   $$("[data-cancel]", root).forEach((b) => (b.onclick = async () => {
@@ -481,7 +509,7 @@ function bindPower(root, after) {
   }));
   $$("[data-power]", root).forEach((b) => (b.onclick = async () => {
     const action = b.dataset.power;
-    if (action === "kill" && !(await confirmBox("Kill the server?", "This ends the process at once without saving. Use Stop when you can.", "Kill"))) return;
+    if (action === "kill" && !(await confirmBox("Kill it?", "This ends the process at once without saving. Use Stop when you can.", "Kill"))) return;
     b.disabled = true;
     await run(() => api("POST", `/servers/${b.dataset.id}/power`, { action }));
     after && after();
@@ -535,14 +563,14 @@ async function createServerModal() {
       ? (["crossplay", "pumpkin"].includes(fl.id) ? "Java players join on the port above (TCP). Rusty Panel also gives it a Bedrock port (UDP) for Bedrock players." : "Java servers use TCP ports.") + (open.java ? ` Docker opens ports ${esc(span(open.java))} for you, so pick one in there.` : "")
       : (fl.id === "waterdogpe" ? "Players join the proxy on this UDP port, and it uses the next port for newer Bedrock versions." : "Bedrock servers use UDP ports (the port and the one after it).") + (open.bedrock ? ` Docker opens ports ${esc(span(open.bedrock))} for you, so pick one in there.` : "");
     const flavor = fl.id;
-    const noEula = ["pumpkin", "betteraltay", "velocity", "waterdogpe"].includes(flavor);
+    const noEula = ["pumpkin", "betteraltay", "pocketmine", "velocity", "waterdogpe"].includes(flavor);
     $("#eula-wrap", m).style.display = noEula ? "none" : "";
     f.accept_eula.required = !noEula;
     $("#eula-none", m).style.display = noEula ? "" : "none";
     $("#eula-none", m).textContent = noEula ? `${fl.label} isn't Mojang's software, so it doesn't need the Minecraft EULA. Players still need their own copy of Minecraft to join.` : "";
     const my = ++loadId;
     f.version.innerHTML = flavor === "pumpkin" ? `<option value="latest">Latest release</option><option value="nightly">Nightly build</option>` : `<option value="latest">Latest</option>`;
-    if (["custom", "bedrock", "pumpkin", "betteraltay", "waterdogpe"].includes(flavor)) return;
+    if (["custom", "bedrock", "pumpkin", "betteraltay", "pocketmine", "waterdogpe"].includes(flavor)) return;
     f.version.disabled = true;
     try {
       const v = await api("GET", "/versions/" + flavor);
@@ -566,9 +594,100 @@ async function createServerModal() {
   };
 }
 
+// "Python 3.12.3", without the long label from the create window.
+const langName = (s) => `${{ node: "Node.js", jar: "Java", program: "Program" }[s.flavor] || s.flavor_label}${s.version && s.version !== "latest" ? " " + s.version : ""}`;
+
+async function createBotModal() {
+  const { bot: langs, bot_examples: examples } = await api("GET", "/flavors");
+  const m = modal(`<h2>Create a bot</h2>
+    <form id="cb">
+      <label><span>Name</span><input name="name" required maxlength="60" placeholder="My Discord bot"></label>
+      <div class="form-grid">
+        <label><span>Language</span><select name="lang">${langs.map((l) => `<option value="${l.id}">${esc(l.label)}</option>`).join("")}</select></label>
+        <label id="cb-ver"><span>Version</span><select name="version"><option value="">Recommended</option></select></label>
+      </div>
+      <div class="note small" id="cb-note"></div>
+      <label><span>Start with</span><select name="from"></select></label>
+      <div id="cb-file" style="display:none"><input type="file" name="file" multiple><p class="muted small">A .zip of your bot's folder, or its files. Leave out node_modules, .venv and target: Rusty Panel makes them.</p></div>
+      <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary" id="cb-go">Create</button></div>
+    </form>`);
+  const f = $("#cb", m);
+  const showFrom = () => ($("#cb-file", m).style.display = f.from.value === "upload" ? "" : "none");
+  let loadId = 0;
+  const pick = async () => {
+    const l = langs.find((x) => x.id === f.lang.value);
+    $("#cb-note", m).textContent = l.note;
+    f.from.innerHTML = (examples.includes(l.id) ? `<option value="example">A small Discord bot that works, to change</option>` : "") + `<option value="upload">My own files</option><option value="empty">An empty folder, I'll add files later</option>`;
+    showFrom();
+    const my = ++loadId;
+    f.version.innerHTML = `<option value="">Recommended</option>`;
+    $("#cb-ver", m).style.display = ["node", "go"].includes(l.id) ? "" : "none";
+    if (!["node", "go"].includes(l.id)) return;
+    const v = await run(() => api("GET", "/versions/" + l.id));
+    if (v && my === loadId) f.version.innerHTML = v.versions.map((x, i) => `<option value="${esc(x)}">${esc(x)}${i ? "" : " (recommended)"}</option>`).join("");
+  };
+  f.lang.onchange = pick; f.from.onchange = showFrom; pick();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const from = f.from.value;
+    if (from === "upload" && !f.file.files.length) return toast("Pick your bot's files first", true);
+    $("#cb-go", m).disabled = true;
+    const s = await run(() => api("POST", "/servers", { name: f.name.value, edition: "bot", flavor: f.lang.value, version: f.version.value, example: from === "example" }));
+    if (s && from === "upload") await run(() => uploadBot(s, f.file.files));
+    $("#cb-go", m).disabled = false;
+    if (s) { closeModal(); location.hash = `#/server/${s.id}`; }
+  };
+}
+function uploadBot(s, files) {
+  const fd = new FormData();
+  for (const x of files) fd.append("file", x, x.name);
+  return api("POST", `/servers/${s.id}/install-upload`, fd);
+}
+
+// Template: a Velocity proxy with two Paper servers behind it, and plugins.
+async function networkModal() {
+  const [{ plugins }, st] = await Promise.all([api("GET", "/networks"), api("GET", "/settings").catch(() => ({ default_memory_mb: 2048 }))]);
+  const where = { proxy: "proxy", lobby: "lobby", survival: "survival" };
+  const m = modal(`<h2>Velocity network</h2>
+    <p class="muted small">Three servers in one go: a Velocity proxy that players join, and two Paper servers behind it. Rusty Panel downloads them, connects them and adds the plugins you tick. Players start in the first Paper server and move with <span class="mono">/server name</span>.</p>
+    <form id="nw">
+      <div class="form-grid">
+        <label><span>Proxy (Velocity)</span><input name="n0" required maxlength="60" value="Network"></label>
+        <label><span>First server (Paper)</span><input name="n1" required maxlength="60" value="Lobby"></label>
+        <label><span>Second server (Paper)</span><input name="n2" required maxlength="60" value="Survival"></label>
+        <label><span>Paper version</span><select name="version"><option value="latest">Latest</option></select></label>
+        <label><span>Memory for each Paper server (MB)</span><input name="memory_mb" type="number" min="512" max="65536" step="256" value="${st.default_memory_mb}"></label>
+      </div>
+      <span class="muted small">Plugins, free from Modrinth. You can add or remove any later in each server's Add-on store.</span>
+      <div style="margin:6px 0 14px">${plugins.map((p) => `<label class="check"><input type="checkbox" name="pl" value="${p.id}" ${p.picked ? "checked" : ""}> <span style="margin:0;color:var(--text)"><b>${esc(p.name)}</b> ${esc(p.what)} <span class="muted small">(${p.on.map((x) => where[x]).join(", ")})</span></span></label>`).join("")}</div>
+      <label class="check"><input type="checkbox" name="start" checked> <span style="margin:0;color:var(--text)">Start all three when they're ready</span></label>
+      <label class="check"><input type="checkbox" name="accept_eula" required> <span style="margin:0;color:var(--text)">I accept the <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener">Minecraft End User License Agreement (EULA)</a></span></label>
+      <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary" id="nw-go">Create the network</button></div>
+    </form>`, { wide: true });
+  const f = $("#nw", m);
+  const boxes = $$("input[name=pl]", f);
+  const box = (id) => boxes.find((b) => b.value === id);
+  // A plugin and the one it can't work without go on and off together.
+  boxes.forEach((b) => (b.onchange = () => {
+    const p = plugins.find((x) => x.id === b.value);
+    if (b.checked && p.needs) box(p.needs).checked = true;
+    if (!b.checked) plugins.filter((x) => x.needs === p.id).forEach((x) => (box(x.id).checked = false));
+  }));
+  api("GET", "/versions/paper").then((v) => { f.version.innerHTML = `<option value="latest">Latest</option>` + v.versions.slice(0, 60).map((x) => `<option>${esc(x)}</option>`).join(""); }).catch((e) => toast(e.message, true));
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    $("#nw-go", m).disabled = true;
+    const r = await run(() => api("POST", "/networks", { names: [f.n0.value, f.n1.value, f.n2.value], version: f.version.value, memory_mb: Number(f.memory_mb.value) || 2048,
+      plugins: boxes.filter((b) => b.checked).map((b) => b.value), start: f.start.checked, accept_eula: f.accept_eula.checked }), "Downloading three servers. Watch each one's Terminal.");
+    $("#nw-go", m).disabled = false;
+    if (r) { closeModal(); location.hash = `#/server/${r.servers[0].id}`; }
+  };
+}
+
 // ---------- server page ----------
 function joinBox(s) {
   const here = location.hostname;
+  if (s.edition === "bot") return `<p class="small" style="margin:0">This bot's web page: <a href="http://${esc(here)}:${s.port}" target="_blank" rel="noopener" class="mono">http://${esc(here)}:${s.port}</a> <span class="muted">(the bot gets the port in the PORT variable)</span>${s.port_open === false ? `. <b>Port ${s.port} isn't opened by Docker for Rusty Panel</b>, so change it in Config.` : ""}</p>`;
   const lan = here && !["localhost", "127.0.0.1", "::1", "[::1]"].includes(here) ? here : "";
   const ip = lan || "your PC's IP";
   const javaAddr = (host) => `<span class="mono">${esc(host)}${s.port === 25565 ? "" : ":" + s.port}</span>`;
@@ -588,17 +707,21 @@ function joinBox(s) {
     </div>`).join("")}
     ${lan ? "" : `<p class="muted small" style="margin:8px 0 0">To find your PC's IP, open Command Prompt on this PC, type <span class="mono">ipconfig</span>, and use the IPv4 Address.</p>`}
     ${s.port_open === false && !(s.behind_proxy && s.behind_proxy.length) ? `<p class="small" style="margin:8px 0 0;color:var(--yellow,#e0b341)"><b>Port ${s.port} isn't opened by Docker for Rusty Panel</b>, so nobody can join on it yet. Change the port in Config to one in Docker's range.</p>` : ""}
-    ${s.behind_proxy && s.behind_proxy.length ? `<p class="small" style="margin:8px 0 0"><b>This server is behind ${esc(s.behind_proxy.join(", "))}.</b> Players should join through the proxy. The proxy checks Xbox sign-ins, so this server trusts it: anyone who can reach this server's own port could join with any name, so don't forward this port on your router.</p>` : ""}
+    ${s.behind_proxy && s.behind_proxy.length ? `<p class="small" style="margin:8px 0 0"><b>This server is behind ${esc(s.behind_proxy.join(", "))}.</b> ${s.edition === "java" ? "Players join through the proxy, and this server turns away anyone who comes another way." : `Players should join through the proxy. The proxy checks Xbox sign-ins, so this server trusts it: anyone who can reach this server's own port could join with any name, so don't forward this port on your router.`}</p>` : ""}
     <p class="muted small" style="margin:6px 0 0">If Rusty Panel runs on another computer, like a CasaOS box, use its address, not localhost. Its Docker container must also publish this port.</p>
     <p class="muted small" style="margin:6px 0 0">The server must say Online first. If Crafty or another server on this PC uses the same port, Minecraft can reach the wrong one: change the port in Config and restart.</p>`;
 }
-const TAB_PERM = { schedule: "schedule", backups: "backups", files: "files", config: "config", players: "players", addons: "addons", update: "update" };
+const TAB_PERM = { schedule: "schedule", backups: "backups", files: "files", config: "config", players: "players", addons: "addons", update: "update", variables: "config", setup: "update" };
 const can = (perm) => isAdmin() || (state.me && (state.me.permissions || []).includes(perm));
-const canTab = (k) => !TAB_PERM[k] || can(TAB_PERM[k]);
-const TABS = [["terminal", "Terminal"], ["schedule", "Schedule"], ["backups", "Backups"], ["files", "Files"], ["config", "Config"], ["metrics", "Metrics"], ["players", "Players"], ["addons", "Add-on store"], ["update", "Update Center"]];
+const canTab = (k) => (k === "discord" ? isAdmin() : !TAB_PERM[k] || can(TAB_PERM[k]));
+const TABS = [["terminal", "Terminal"], ["schedule", "Schedule"], ["backups", "Backups"], ["files", "Files"], ["config", "Config"], ["metrics", "Metrics"], ["players", "Players"], ["addons", "Add-on store"], ["discord", "Discord"], ["update", "Update Center"]];
+const BOT_TABS = [["terminal", "Terminal"], ["variables", "Variables"], ["files", "Files"], ["setup", "Setup"], ["schedule", "Schedule"], ["backups", "Backups"], ["config", "Config"], ["metrics", "Metrics"]];
 
 async function pageServer(id, tab = "terminal") {
   const s = await api("GET", "/servers/" + id);
+  const bot = s.edition === "bot";
+  const tabList = bot ? BOT_TABS : TABS;
+  if (!tabList.some(([k]) => k === tab)) tab = "terminal";
   await shell(id, `
     <div class="server-head">
       <div><h1>${esc(s.name)} <span id="sv-status">${badge(s.status)}</span></h1>
@@ -606,19 +729,28 @@ async function pageServer(id, tab = "terminal") {
       <div class="row" id="sv-power"></div>
     </div>
     <div class="card details" id="sv-stats"></div>
-    <div class="card join" id="sv-join">${joinBox(s)}</div>
-    <div class="tabs">${TABS.filter(([k]) => canTab(k)).map(([k, label]) => `<a href="#/server/${id}/${k}" class="${tab === k ? "active" : ""}">${label}</a>`).join("")}</div>
+    ${bot && !s.port ? "" : `<div class="card join" id="sv-join">${joinBox(s)}</div>`}
+    <div class="tabs">${tabList.filter(([k]) => canTab(k)).map(([k, label]) => `<a href="#/server/${id}/${k}" class="${tab === k ? "active" : ""}">${label}</a>`).join("")}</div>
     <div id="tab"></div>`);
-  $("#crumb").textContent = "Servers / " + s.name;
+  $("#crumb").textContent = (bot ? "Bots / " : "Servers / ") + s.name;
   const refresh = async () => {
     const cur = await api("GET", "/servers/" + id);
     $("#sv-status").innerHTML = badge(cur.status);
     syncNavDot(cur);
-    $("#sv-power").innerHTML = (isAdmin() ? `<button id="sv-clone" title="Make a copy of this server on a new port">&#10697; Clone</button>` : "") + (can("schedule") ? `<button id="sv-timer" title="Restart every 24 hours, stop in 5 minutes and more">&#9201; Timers</button>` : "") + (can("power") ? powerButtons(cur) : "");
+    $("#sv-power").innerHTML = (isAdmin() ? `<button id="sv-clone" title="Make a copy of this server on a new port">&#10697; Clone</button>` : "") + (can("schedule") ? `<button id="sv-timer" title="Restart every 24 hours, stop in 5 minutes and more">&#9201; Timers</button>` : "") + (can("power") && (cur.proxy_servers || []).length ? `<button data-all="start" title="Start the servers behind this proxy, then the proxy">Start all</button><button data-all="stop" title="Stop the proxy, then the servers behind it">Stop all</button>` : "") + (can("power") ? powerButtons(cur) : "");
+    $$("[data-all]").forEach((b) => (b.onclick = () => powerAll(cur, b.dataset.all, refresh)));
     if ($("#sv-clone")) $("#sv-clone").onclick = () => cloneModal(cur);
     bindPower($("#sv-power"), refresh);
     if ($("#sv-timer")) $("#sv-timer").onclick = () => timerMenu(cur, () => { if (location.hash.endsWith("/schedule")) pageServer(id, "schedule"); else toast("See all timers in the Schedule tab"); });
     const on = cur.status === "running" || cur.status === "starting";
+    if (bot) {
+      $("#sv-stats").innerHTML = `<div class="details-grid">
+        <div><p><b>Status:</b> <span class="st-${esc(cur.status)}">${esc({ running: "Online", installing: "Being set up", stopped: "Offline" }[cur.status] || cur.status)}</span></p><p><b>Uptime:</b> ${on ? esc(fmtUptime(cur.started_at)) : "-"}</p></div>
+        <div><p><b>CPU usage:</b> ${on ? cur.cpu.toFixed(1) + " %" : "-"}</p><p><b>Memory usage:</b> ${cur.memory_used ? fmtBytes(cur.memory_used) : "-"}</p></div>
+        <div><p><b>Language:</b> ${esc(langName(cur))}</p><p><b>Can reach:</b> ${cur.isolated ? "its own folder and the internet" : "every file of the panel"}</p></div></div>
+        ${cur.isolated ? "" : `<div class="note warn small" style="margin:12px 0 0">This computer can't keep bots in their own folder (its Linux has no Landlock), so this bot could read your servers and the panel's passwords. Only run code you trust. Only admins can change its files.</div>`}`;
+      return cur;
+    }
     const statusWord = { running: "Online", starting: "Starting", stopping: "Stopping", installing: "Installing", stopped: "Offline" }[cur.status] || cur.status;
     $("#sv-stats").innerHTML = `<div class="details-grid">
       <div><p><b>Server status:</b> <span class="st-${esc(cur.status)}">${esc(statusWord)}</span></p>
@@ -634,8 +766,23 @@ async function pageServer(id, tab = "terminal") {
   };
   await refresh();
   every(3000, () => refresh().catch(() => {}));
-  const tabs = { terminal: tabTerminal, players: tabPlayers, files: tabFiles, backups: tabBackups, addons: tabAddons, config: tabConfig, update: tabUpdate, schedule: tabSchedule, metrics: tabMetrics };
+  // The dots of the others too: a network's servers start and stop together.
+  every(4000, () => api("GET", "/servers").then((l) => l.forEach(syncNavDot)).catch(() => {}));
+  const tabs = { terminal: tabTerminal, players: tabPlayers, files: tabFiles, backups: tabBackups, addons: tabAddons, config: tabConfig, update: tabUpdate, schedule: tabSchedule, metrics: tabMetrics, discord: tabDiscord, variables: tabVariables, setup: tabSetup };
+  if (bot) tabs.config = tabBotConfig;
   await (canTab(tab) ? tabs[tab] || tabTerminal : tabTerminal)(s);
+}
+
+// Start or stop a proxy together with the servers behind it.
+async function powerAll(s, action, after) {
+  const all = await api("GET", "/servers");
+  const behind = s.proxy_servers.map((id) => all.find((x) => x.id === id)).filter(Boolean);
+  const list = action === "start" ? [...behind, s] : [s, ...behind];
+  const wanted = list.filter((x) => (action === "start" ? x.status === "stopped" : ["running", "starting"].includes(x.status)));
+  if (!wanted.length) return toast(action === "start" ? "They're all on already" : "They're all off already");
+  toast(`${action === "start" ? "Starting" : "Stopping"} ${wanted.map((x) => x.name).join(", ")}`);
+  await Promise.all(wanted.map((x) => run(() => api("POST", `/servers/${x.id}/power`, { action }))));
+  after && after();
 }
 
 function lineClass(l) {
@@ -650,7 +797,7 @@ const cleanLine = (l) => l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/§./g,
 
 function tabTerminal(s) {
   $("#tab").innerHTML = `<div class="console" id="console"></div>
-    <form class="console-input" id="cmd-form"><input id="cmd" placeholder="Type a command, like say Hello or list" autocomplete="off"><button class="btn-primary">Send</button></form>`;
+    <form class="console-input" id="cmd-form"><input id="cmd" placeholder="${s.edition === "bot" ? "Type something for the bot to read, if it reads its console" : "Type a command, like say Hello or list"}" autocomplete="off"><button class="btn-primary">Send</button></form>`;
   const box = $("#console");
   const add = (line) => {
     const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
@@ -701,27 +848,27 @@ async function tabPlayers(s) {
     const opsCard = `<div class="card"><h3>Operators <span class="muted">(${known.ops.length})</span></h3>
       <form class="row" id="op-form" style="margin-bottom:10px"><input name="name" placeholder="Player name, spaces are fine" maxlength="32" required style="flex:1;min-width:140px"><button class="btn-primary btn-sm">Make op</button></form>
       ${known.ops.length ? `<table><tbody>${known.ops.map((n, i) => `<tr><td>${esc(n)}</td><td class="actions"><button class="btn-sm" data-pa="deop" data-n="${esc(opIds[i])}">Remove op</button></td></tr>`).join("")}</tbody></table>` : `<div class="muted">None</div>`}
-      <p class="muted small" style="margin:8px 0 0">${java || s.flavor === "betteraltay"
+      <p class="muted small" style="margin:8px 0 0">${java || isPhp(s)
         ? "The server must be running to change operators."
         : "You can add players who are offline too. Rusty Panel keeps the list and makes them op again each time they join, so op stays even behind a WaterdogPE proxy, where Bedrock can't save it."}</p></div>`;
     const acts = (name) => `<button class="btn-sm" data-pa="kick" data-n="${esc(name)}">Kick</button>
       <button class="btn-sm" data-pa="op" data-n="${esc(name)}">Make op</button>
-      ${java ? `<button class="btn-sm btn-red" data-pa="ban" data-n="${esc(name)}">Ban</button>` : ""}`;
+      ${java || isPhp(s) ? `<button class="btn-sm btn-red" data-pa="ban" data-n="${esc(name)}">Ban</button>` : ""}`;
     const list = (title, names, action, label) => `<div class="card"><h3>${title} <span class="muted">(${names.length})</span></h3>
       ${names.length ? `<table><tbody>${names.map((n) => `<tr><td>${esc(n)}</td><td class="actions">${action ? `<button class="btn-sm" data-pa="${action}" data-n="${esc(n)}">${label}</button>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="muted">None</div>`}</div>`;
     $("#tab").innerHTML = `
       ${cur.status !== "running" ? `<div class="note warn">The server is ${esc(cur.status)}. Start it to see who's online and to use player actions.</div>` : ""}
       <div class="card"><div class="card-head"><h2>Online now (${cur.players.length})</h2>
         <form class="row" id="pa-form"><input name="name" placeholder="Player name" style="width:180px" required>
-          <select name="action" style="width:auto"><option value="whitelist">${java ? "Add to whitelist" : "Add to allowlist"}</option><option value="op">Make op</option><option value="deop">Remove op</option><option value="kick">Kick</option>${java ? `<option value="ban">Ban</option><option value="pardon">Unban</option>` : ""}</select>
+          <select name="action" style="width:auto"><option value="whitelist">${java || isPhp(s) ? "Add to whitelist" : "Add to allowlist"}</option><option value="op">Make op</option><option value="deop">Remove op</option><option value="kick">Kick</option>${java || isPhp(s) ? `<option value="ban">Ban</option><option value="pardon">Unban</option>` : ""}</select>
           <button class="btn-primary">Do it</button></form></div>
         ${cur.players.length ? `<table><tbody>${cur.players.map((n) => `<tr><td><b>${esc(n)}</b></td><td class="actions">${acts(n)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Nobody is online.</div>`}
       </div>
       <div class="grid">
         ${opsCard}
-        ${list(java ? "Whitelist" : "Allowlist", known.whitelist, "unwhitelist", "Remove")}
-        ${java ? list("Banned", known.banned, "pardon", "Unban") : ""}
-        ${s.flavor === "betteraltay" ? "" : list("Seen before", known.seen, "op", "Make op")}
+        ${list(java || isPhp(s) ? "Whitelist" : "Allowlist", known.whitelist, "unwhitelist", "Remove")}
+        ${java || isPhp(s) ? list("Banned", known.banned, "pardon", "Unban") : ""}
+        ${isPhp(s) ? "" : list("Seen before", known.seen, "op", "Make op")}
       </div>`;
     $$("[data-pa]").forEach((b) => (b.onclick = () => doAction(b.dataset.pa, b.dataset.n)));
     const of = $("#op-form");
@@ -747,7 +894,7 @@ async function tabProxyPlayers(s) {
         ${cur.players.length ? `<table><tbody>${cur.players.map((n) => `<tr><td><b>${esc(n)}</b></td></tr>`).join("")}</tbody></table>` : `<div class="empty">Nobody is online.</div>`}
         <p class="muted small" style="margin:10px 0 0">A proxy has no operators, kick or allowlist of its own. Do those on the Players tab of the server the player is on${behind.length ? ":" : "."}</p>
         ${behind.length ? `<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">${behind.map((x) => `<a class="btn btn-sm" href="#/server/${esc(x.id)}/players">${esc(x.name)} players</a>`).join("")}</div>` : ""}
-        ${s.flavor === "waterdogpe" ? `<p class="muted small" style="margin:10px 0 0">Players move between servers with <span class="mono">/server name</span> in the game. Who can use it is set in Config.</p>` : ""}
+        ${s.flavor === "waterdogpe" ? `<p class="muted small" style="margin:10px 0 0">Players move between servers with <span class="mono">/server name</span> in the game. Who can use it is set in Config.</p>` : `<p class="muted small" style="margin:10px 0 0">Players move between servers with <span class="mono">/server name</span> in the game.</p>`}
       </div>`;
   };
   await draw();
@@ -867,7 +1014,7 @@ async function tabAddons(s) {
   $("#tab").innerHTML = `
     <div class="subtabs"><button data-view="browse" class="${startOn === "browse" ? "on" : ""}">Browse</button><button data-view="installed" class="${startOn === "installed" ? "on" : ""}">Installed <span class="count" id="inst-count"></span></button></div>
     <div class="card" id="view-installed" style="${startOn === "installed" ? "" : "display:none"}"><div class="card-head"><h2>Installed on this server</h2>
-      <label class="btn btn-sm" style="margin:0">Upload ${s.flavor === "betteraltay" ? ".phar plugin" : java ? (s.addons === "mods" ? "mod .jar / .zip" : ".jar / .zip") : ".mcaddon / .mcpack / .mcworld"}<input type="file" id="a-up" multiple hidden accept="${s.flavor === "betteraltay" ? ".phar" : java ? ".jar,.zip" : ".mcaddon,.mcpack,.mcworld,.zip"}"></label></div>
+      <label class="btn btn-sm" style="margin:0">Upload ${isPhp(s) ? ".phar plugin" : java ? (s.addons === "mods" ? "mod .jar / .zip" : ".jar / .zip") : ".mcaddon / .mcpack / .mcworld"}<input type="file" id="a-up" multiple hidden accept="${isPhp(s) ? ".phar" : java ? ".jar,.zip" : ".mcaddon,.mcpack,.mcworld,.zip"}"></label></div>
       <div id="installed"><div class="spinner"></div></div></div>
     <div class="card" id="view-browse" style="${startOn === "browse" ? "" : "display:none"}"><div class="card-head"><h2>Add-on store</h2>
       <form class="row" id="search" style="flex:1;max-width:720px">
@@ -887,7 +1034,7 @@ async function tabAddons(s) {
   };
   $$(".subtabs button").forEach((b) => (b.onclick = () => showView(b.dataset.view)));
   const notes = {
-    poggit: `<div class="note small">From <a href="https://poggit.pmmp.io/plugins" target="_blank" rel="noopener">Poggit</a>. Only plugins made for PocketMine API 3, which BetterAltay runs, are shown. <b>Install</b> puts the .phar in the plugins folder; restart the server to load it.</div>`,
+    poggit: `<div class="note small">From <a href="https://poggit.pmmp.io/plugins" target="_blank" rel="noopener">Poggit</a>. Only plugins made for PocketMine API ${s.flavor === "pocketmine" ? "5, which this server runs," : "3, which BetterAltay runs,"} are shown. <b>Install</b> puts the .phar in the plugins folder; restart the server to load it.</div>`,
     cloudburst: `<div class="note small">From <a href="https://cloudburstmc.org/resources/categories/waterdogpe-plugins.32/" target="_blank" rel="noopener">CloudburstMC</a>, the WaterdogPE plugin list. <b>Open</b> takes you to its page: download the .jar there, then use <b>Upload</b> in Installed and restart the proxy.</div>`,
     vatonage: `<div class="note small">From <a href="https://vatonage.com" target="_blank" rel="noopener">Vatonage</a>. <b>Open</b> takes you to its page: download the add-on there, then use <b>Upload</b> in Installed. Some are paid Marketplace packs.</div>`,
     modrinth: s.flavor === "vanilla"
@@ -986,11 +1133,11 @@ async function tabUpdate(s) {
   $("#tab").innerHTML = `
     <div class="card"><h2>Installed</h2>
       <div class="kv"><div><span>Edition</span>${esc(s.edition)}</div><div><span>Type</span>${esc(s.flavor_label)}</div><div><span>Version</span>${esc(s.flavor === "custom" ? "your own jar" : s.version)}</div></div></div>
-    ${canDownload ? `<div class="card"><h2>${s.flavor === "waterdogpe" ? "Get the newest WaterdogPE" : s.flavor === "betteraltay" ? "Get the newest BetterAltay" : java ? "Change version" : "Get the newest Bedrock server"}</h2>
+    ${canDownload ? `<div class="card"><h2>${s.flavor === "waterdogpe" ? "Get the newest WaterdogPE" : isPhp(s) ? `Get the newest ${esc(s.flavor_label)}` : java ? "Change version" : "Get the newest Bedrock server"}</h2>
       <p class="muted small">Rusty Panel downloads the server for you. Worlds and settings stay. Stop the server and make a backup first.${java ? " Going back to an older version can break a world." : ""}</p>
       <div class="row">${versions.length ? `<select id="upd-v" style="width:auto"><option value="latest">Latest</option>${versions.slice(0, 120).map((v) => `<option ${v === s.version ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>` : ""}
       <button class="btn-yellow" id="upd">${java ? "Install this version" : "Download and install latest"}</button></div></div>` : ""}
-    ${s.flavor === "betteraltay" ? "" : `<div class="card"><h2>Upload server files yourself</h2>
+    ${isPhp(s) ? "" : `<div class="card"><h2>Upload server files yourself</h2>
       <p class="muted small">${java
         ? (s.flavor === "pumpkin" ? "Pumpkin is a program, not a jar, so it can only be installed with the button above." : "Upload a server .jar you trust. It's saved as server.jar.")
         : `If the download doesn't work, get the <b>Ubuntu (Linux)</b> server zip from <a href="https://www.minecraft.net/en-us/download/server/bedrock" target="_blank" rel="noopener">minecraft.net</a> and upload it here. Your worlds, server.properties, allowlist and permissions are kept.`}</p>
@@ -1029,6 +1176,7 @@ async function tabConfig(s) {
     ${s.flavor === "waterdogpe" ? `<div class="card" id="wd-settings"><h2>WaterdogPE settings</h2><div class="muted small">Loading...</div></div>
     <div class="card" id="proxy-opts"><h2>Servers behind this proxy</h2><div class="muted small">Loading...</div></div>
     <div class="card" id="wd-plugins"><h2>Plugins</h2><div class="muted small">Loading...</div></div>` : ""}
+    ${s.flavor === "velocity" ? `<div class="card" id="proxy-opts"><h2>Servers behind this proxy</h2><div class="muted small">Loading...</div></div>` : ""}
     <div class="card"><h2>Server settings</h2>
       <div class="note small mono">Server folder: ${esc("data/servers/" + s.id)}</div>
       ${portWarn}
@@ -1065,12 +1213,13 @@ async function tabConfig(s) {
       ${props.length ? "" : `<div class="muted small">The server writes this file the first time it starts.</div>`}
       <div class="table-wrap"><table><tbody id="props">${props.map(([k, v]) => propRow(k, v)).join("")}</tbody></table></div></div>`
       : s.flavor === "waterdogpe" ? `<div class="card" id="wd-file"><h2>Settings file (config.yml)</h2><div class="muted small">Loading...</div></div>`
-      : `<div class="card"><h2>Settings file</h2><p class="muted small">${s.flavor === "pumpkin" ? "Pumpkin keeps its settings in pumpkin.toml" : s.flavor === "waterdogpe" ? "WaterdogPE keeps its settings in config.yml" : "Velocity keeps its settings in velocity.toml"}. Open it in Files to change it. Rusty Panel sets the port for you${s.flavor === "waterdogpe" ? ", and the servers behind the proxy when you pick them above" : ""}.</p></div>`}
+      : `<div class="card"><h2>Settings file</h2><p class="muted small">${s.flavor === "pumpkin" ? "Pumpkin keeps its settings in pumpkin.toml" : s.flavor === "waterdogpe" ? "WaterdogPE keeps its settings in config.yml" : "Velocity keeps its settings in velocity.toml"}. Open it in Files to change it. Rusty Panel sets the port for you${s.flavor === "waterdogpe" ? ", and the servers behind the proxy when you pick them above" : s.flavor === "velocity" ? ", and the servers behind the proxy when you pick them above" : ""}.</p></div>`}
     ${isAdmin() ? `<div class="card" style="border-color:rgba(224,85,97,.4)"><h2>Delete server</h2>
       <p class="muted small">Deletes the server and its files. Backups are kept unless you tick the box.</p>
       <label class="check"><input type="checkbox" id="del-b"> <span style="margin:0;color:var(--text)">Also delete its backups</span></label>
       <button class="btn-red" id="del">Delete this server</button></div>` : ""}`;
   if (s.flavor === "bedrock") drawWorldOptions(s);
+  if (s.flavor === "velocity") drawProxyOptions(s);
   if (s.flavor === "waterdogpe") { drawWaterdogSettings(s); drawProxyOptions(s); drawProxyPlugins(s); drawWaterdogFile(s); }
   if ($("#cfg").java_version) $("#cfg").java_version.value = s.java_version || "auto";
   $("#cfg").onsubmit = async (e) => {
@@ -1102,6 +1251,148 @@ async function tabConfig(s) {
     if (!(await confirmBox("Delete " + s.name + "?", "The server and all its files will be deleted. This can't be undone.", "Delete"))) return;
     if (await run(() => api("DELETE", `/servers/${s.id}?delete_backups=${$("#del-b").checked}`), "Server deleted")) location.hash = "#/dashboard";
   };
+}
+
+// ---------- bots: variables, setup, config ----------
+async function tabVariables(s) {
+  const { variables } = await api("GET", `/servers/${s.id}/variables`);
+  const row = (v) => `<tr data-old="${esc(v.name)}" data-secret="${v.secret ? 1 : ""}"><td style="width:34%"><input class="k mono" value="${esc(v.name)}" placeholder="DISCORD_TOKEN" autocomplete="off"></td>
+    <td><input class="v mono" type="${v.secret ? "password" : "text"}" value="${esc(v.value)}" placeholder="${v.secret && v.set ? "Saved and hidden. Type a new one to change it." : v.secret ? "Paste it here" : ""}" autocomplete="new-password"></td>
+    <td style="width:110px"><label class="check" style="margin:0"><input type="checkbox" class="s" ${v.secret ? "checked" : ""}> <span style="margin:0">Secret</span></label></td>
+    <td class="actions"><button type="button" class="btn-sm" data-vrm title="Remove">&times;</button></td></tr>`;
+  $("#tab").innerHTML = `<div class="card"><div class="card-head"><h2>Variables</h2><div class="row"><button class="btn-sm" id="v-add">Add variable</button><button class="btn-primary btn-sm" id="v-save">Save</button></div></div>
+    <p class="muted small">Settings your bot reads from its environment, like its token. A secret is never shown again, is hidden in the Terminal, and isn't in the bot's files or backups. Anyone who may change this bot's files could still make the bot show it.</p>
+    <div class="table-wrap"><table><tbody id="vars">${variables.map(row).join("")}</tbody></table></div>
+    <p class="muted small" style="margin:8px 0 0">In Python: <span class="mono">os.environ["DISCORD_TOKEN"]</span>. In Node.js: <span class="mono">process.env.DISCORD_TOKEN</span>. In Rust: <span class="mono">std::env::var("DISCORD_TOKEN")</span>.</p></div>`;
+  const bind = () => {
+    $$("[data-vrm]").forEach((b) => (b.onclick = () => b.closest("tr").remove()));
+    $$("#vars .s").forEach((c) => (c.onchange = () => ($("input.v", c.closest("tr")).type = c.checked ? "password" : "text")));
+  };
+  bind();
+  $("#v-add").onclick = () => { $("#vars").insertAdjacentHTML("beforeend", row({ name: "", value: "", secret: true, set: false })); bind(); };
+  $("#v-save").onclick = async () => {
+    const list = $$("#vars tr").map((tr) => {
+      const name = $("input.k", tr).value.trim(), value = $("input.v", tr).value;
+      const v = { name, secret: $("input.s", tr).checked };
+      // An untouched secret isn't sent, so its saved value stays.
+      if (value || !tr.dataset.secret || tr.dataset.old !== name) v.value = value;
+      return v;
+    }).filter((v) => v.name);
+    if (await run(() => api("PUT", `/servers/${s.id}/variables`, { variables: list }), "Saved. Restart the bot to use them.")) tabVariables(s);
+  };
+}
+
+async function tabSetup(s) {
+  const picks = ["node", "go"].includes(s.flavor);
+  const versions = picks ? ((await run(() => api("GET", "/versions/" + s.flavor))) || { versions: [] }).versions : [];
+  const again = { python: "Rusty Panel installs requirements.txt when it changes. This does it again from nothing.", node: "Rusty Panel installs package.json when it changes. This does it again, and changes the Node.js version if you pick another.",
+    rust: "Rusty Panel builds the bot at every start. This gets the newest stable Rust first.", go: "Rusty Panel builds the bot at every start. This gets its libraries again, and changes the Go version if you pick another." }[s.flavor];
+  $("#tab").innerHTML = `<div class="card"><h2>Upload your bot</h2>
+      <p class="muted small">Pick a .zip of your bot's folder, or its files. Files with the same name are replaced; the others stay, like your bot's database. Leave out node_modules, .venv and target: Rusty Panel makes them.</p>
+      <label class="btn btn-primary" style="margin:0">Choose files<input type="file" id="bot-up" hidden multiple></label></div>
+    ${again ? `<div class="card"><h2>Set up again</h2><p class="muted small">${again}</p>
+      <div class="row">${versions.length ? `<select id="bot-v" style="width:auto">${(versions.includes(s.version) || !s.version ? versions : [s.version, ...versions]).map((v) => `<option ${v === s.version ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>` : ""}
+      <button class="btn-yellow" id="bot-again">Set up again</button></div></div>` : ""}`;
+  const go = () => (location.hash = `#/server/${s.id}/terminal`);
+  $("#bot-up").onchange = async (e) => { if (e.target.files.length && (await run(() => uploadBot(s, e.target.files), "Uploaded. Watch the Terminal."))) go(); };
+  if ($("#bot-again")) $("#bot-again").onclick = async () => { if (await run(() => api("POST", `/servers/${s.id}/reinstall`, { version: $("#bot-v") ? $("#bot-v").value : "" }), "Setting it up. Watch the Terminal.")) go(); };
+}
+
+async function tabBotConfig(s) {
+  const toggle = (name, label, on) => `<label class="switch-row"><input type="checkbox" name="${name}" ${on ? "checked" : ""}><span class="switch"></span>${esc(label)}</label>`;
+  const field = (name, label, help, value, attrs = "") => `<label><span><b>${esc(label)}</b> &nbsp;${esc(help)}</span><input name="${name}" value="${esc(value)}" ${attrs}></label>`;
+  const sys = await api("GET", "/system").catch(() => ({ ports: {} }));
+  const jar = s.flavor === "jar";
+  $("#tab").innerHTML = `<div class="card"><h2>Bot settings</h2>
+    <div class="note small mono">Bot folder: ${esc("data/servers/" + s.id)}</div>
+    <form id="bcfg"><div class="form-grid">
+      ${field("name", "Name", "", s.name, 'maxlength="60"')}
+      ${field("bot_main", "Main file", "- the file that starts. Leave empty to let Rusty Panel find it.", s.bot_main, 'class="mono" placeholder="Found for you"')}
+      ${field("port", "Web page port", `- only for a bot with a web page. It gets the number in the PORT variable.${sys.ports.extra ? " Docker opens " + sys.ports.extra.replace("-", " to ") + "." : ""}`, s.port || "", 'type="number" min="1024" max="65535" placeholder="None"')}
+      ${jar ? field("memory_mb", "Memory (MB)", "", s.memory_mb, 'type="number" min="64" step="64"') + field("java_args", "Extra Java arguments", "", s.java_args) : ""}
+    </div>
+    ${jar ? `<label><span><b>Java version</b></span><select name="java_version"><option value="auto">The panel's own Java${s.java_system ? " (Java " + s.java_system + ")" : ""}</option>${[25, 21, 17, 11, 8].map((v) => `<option value="${v}">Java ${v}</option>`).join("")}</select></label>` : ""}
+    ${field("exec_command", "Start command", "- only if the main file isn't enough. Leave empty for Rusty Panel's own.", s.exec_command, `class="mono" ${isAdmin() ? "" : "disabled title='Only admins can change this'"}`)}
+    ${field("stop_command", "Stop with", "- ^C sends Ctrl+C, which bots understand. Or write a word that the bot reads from its console.", s.stop_command, 'class="mono"')}
+    <div class="form-grid">
+      ${field("autostart_delay", "Autostart delay", "- seconds to wait when starting with the panel", s.autostart_delay, 'type="number" min="0" max="3600"')}
+      ${field("shutdown_timeout", "Shutdown timeout", "- seconds before a bot that doesn't stop is ended", s.shutdown_timeout, 'type="number" min="5" max="3600"')}
+      ${field("ignored_exit_codes", "Ignored crash exit codes", "- codes that count as a normal stop, with commas", s.ignored_exit_codes, 'class="mono"')}
+    </div>
+    ${toggle("auto_start", "Start the bot when the panel starts", s.auto_start)}
+    ${toggle("crash_detection", "Restart the bot when it crashes", s.crash_detection)}
+    ${toggle("show_on_status", "Show on public status page", s.show_on_status)}
+    <button class="btn-primary" style="margin-top:12px">Save</button> <span class="muted small">Changes apply at the next start.</span></form></div>
+    ${isAdmin() ? `<div class="card" style="border-color:rgba(224,85,97,.4)"><h2>Delete bot</h2><p class="muted small">Deletes the bot, its files and its variables. Backups are kept unless you tick the box.</p>
+      <label class="check"><input type="checkbox" id="del-b"> <span style="margin:0;color:var(--text)">Also delete its backups</span></label><button class="btn-red" id="del">Delete this bot</button></div>` : ""}`;
+  const f = $("#bcfg");
+  if (f.java_version) f.java_version.value = s.java_version || "auto";
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const num = (n) => Number(f[n].value) || 0;
+    const body = { name: f.name.value, bot_main: f.bot_main.value, port: num("port"), stop_command: f.stop_command.value, autostart_delay: num("autostart_delay"), shutdown_timeout: num("shutdown_timeout") || 20,
+      ignored_exit_codes: f.ignored_exit_codes.value, auto_start: f.auto_start.checked, crash_detection: f.crash_detection.checked, show_on_status: f.show_on_status.checked };
+    if (isAdmin()) body.exec_command = f.exec_command.value;
+    if (jar) Object.assign(body, { memory_mb: num("memory_mb"), java_args: f.java_args.value, java_version: f.java_version.value });
+    if (await run(() => api("PUT", "/servers/" + s.id, body), "Saved")) pageServer(s.id, "config");
+  };
+  if ($("#del")) $("#del").onclick = async () => {
+    if (!(await confirmBox("Delete " + s.name + "?", "The bot and all its files will be deleted. This can't be undone.", "Delete"))) return;
+    if (await run(() => api("DELETE", `/servers/${s.id}?delete_backups=${$("#del-b").checked}`), "Bot deleted")) location.hash = "#/dashboard";
+  };
+}
+
+// ---------- Discord link ----------
+async function tabDiscord(s) {
+  let last = "";
+  const draw = async (force) => {
+    const d = await api("GET", "/discord");
+    // Redraw only when something changed, so a half-filled form isn't lost.
+    const now = JSON.stringify(d);
+    if (now === last && !force) return;
+    last = now;
+    const l = s.discord;
+    const bedrockChat = s.edition === "bedrock" && s.flavor === "bedrock";
+    const proxy = ["velocity", "waterdogpe"].includes(s.flavor);
+    const linked = d.guilds.some((g) => g.channels.length);
+    const tokenForm = `<form class="row" id="dc-token"><input name="token" type="password" autocomplete="off" placeholder="Paste the bot token" class="grow" style="width:auto" required><button class="btn-primary">Save token</button></form>`;
+    const steps = `<ol class="small" style="margin:8px 0 12px;padding-left:20px;line-height:1.7">
+        <li>Open the <a href="https://discord.com/developers/applications" target="_blank" rel="noopener">Discord Developer Portal</a> and press <b>New Application</b>. Its name is what people see.</li>
+        <li>Open <b>Bot</b> on the left and turn on <b>Message Content Intent</b>, so chat can go from Discord to the game.</li>
+        <li>On the same page press <b>Reset Token</b>, copy the token and paste it here.</li></ol>`;
+    const word = { on: `Signed in as <b>${esc(d.bot_name)}</b>`, connecting: `Connecting to Discord...${d.error ? ` <span class="muted">(${esc(d.error)})</span>` : ""}`, error: esc(d.error), off: "" }[d.state] || "";
+    $("#tab").innerHTML = `<div class="card"><h2>Your Discord bot</h2>
+        ${d.token_set
+          ? `<p class="small ${d.state === "error" ? "st-stopped" : ""}" style="margin:0 0 10px">${word}</p>
+             <div class="row"><button class="btn-sm" id="dc-again">Try again</button>${d.invite ? `<a class="btn btn-sm ${linked ? "" : "btn-primary"}" href="${esc(d.invite)}" target="_blank" rel="noopener">Add the bot to your Discord server &#8599;</a>` : ""}<button class="btn-sm" id="dc-new">Use another token</button><button class="btn-sm btn-red" id="dc-rm">Remove</button></div>
+             <div id="dc-newform" style="display:none;margin-top:12px">${steps}${tokenForm}</div>`
+          : `<p class="muted small" style="margin:0">Link this server with your own Discord: chat goes both ways, and Discord shows who joins and when the server starts, stops or crashes. The panel talks to Discord itself; nothing else is needed. One bot works for all your servers.</p>${steps}${tokenForm}`}
+        </div>
+      ${d.token_set && d.state !== "error" ? `<div class="card"><h2>Link ${esc(s.name)} to a channel</h2>
+        ${linked ? `<form id="dc-link"><label><span>Channel</span><select name="channel" required>${l && !d.guilds.some((g) => g.channels.some((c) => c.id === l.channel_id)) ? `<option value="">${esc(l.channel_name)} (the bot can't see it now)</option>` : ""}
+            ${d.guilds.map((g) => `<optgroup label="${esc(g.name)}">${g.channels.map((c) => `<option value="${esc(c.id)}" ${l && l.channel_id === c.id ? "selected" : ""}>#${esc(c.name)}</option>`).join("")}</optgroup>`).join("")}</select></label>
+          ${proxy ? "" : [["chat_to_discord", bedrockChat ? "Show game chat in Discord (Mojang's Bedrock server doesn't tell the panel what players write, so nothing comes through)" : "Show game chat in Discord", !bedrockChat], ["chat_to_game", "Show Discord messages in the game", true]].map(([k, t, on]) => `<label class="switch-row"><input type="checkbox" name="${k}" ${(l ? l[k] : on) && !(bedrockChat && k === "chat_to_discord") ? "checked" : ""} ${bedrockChat && k === "chat_to_discord" ? "disabled" : ""}><span class="switch"></span>${t}</label>`).join("")}
+          ${[["joins", "Say when players join and leave"], ["status", "Say when the server starts, stops or crashes"]].map(([k, t]) => `<label class="switch-row"><input type="checkbox" name="${k}" ${!l || l[k] ? "checked" : ""}><span class="switch"></span>${t}</label>`).join("")}
+          ${proxy ? `<p class="muted small">Link the servers behind the proxy for chat. The proxy itself has none.</p>` : `<p class="muted small">In the channel, <span class="mono">!status</span> shows if the server is on and who's playing. Several servers can share a channel.</p>`}
+          <div class="row"><button class="btn-primary">${l ? "Save" : "Link"}</button>${l ? `<button type="button" id="dc-test">Send a test message</button><button type="button" class="btn-red" id="dc-un">Unlink</button>` : ""}</div>
+          ${l && d.failed[l.channel_id] ? `<div class="note warn small" style="margin:12px 0 0">${esc(d.failed[l.channel_id])}</div>` : ""}</form>`
+          : `<p class="muted small" style="margin:0">${d.state === "on" ? "The bot isn't in a Discord server yet. Press <b>Add the bot to your Discord server</b> above, pick your server, and its channels show up here." : "Waiting for Discord..."}</p>`}</div>` : ""}`;
+    const save = async (body, ok) => { if (await run(() => api("PUT", "/discord", body), ok)) setTimeout(() => draw(true), 1200); };
+    if ($("#dc-token")) $("#dc-token").onsubmit = (e) => { e.preventDefault(); save({ token: e.target.token.value.trim() }, "Token saved"); };
+    if ($("#dc-again")) $("#dc-again").onclick = () => save({}, "Trying again");
+    if ($("#dc-new")) $("#dc-new").onclick = () => ($("#dc-newform").style.display = "");
+    if ($("#dc-rm")) $("#dc-rm").onclick = async () => { if (await confirmBox("Remove the Discord bot?", "All servers stop talking to Discord. Their links are kept for when you add a token again.", "Remove")) save({ token: "" }, "Removed"); };
+    if ($("#dc-link")) $("#dc-link").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target, on = (k) => (f[k] ? f[k].checked : false);
+      const r = await run(() => api("PUT", `/servers/${s.id}/discord`, { channel_id: f.channel.value, chat_to_discord: on("chat_to_discord"), chat_to_game: on("chat_to_game"), joins: on("joins"), status: on("status") }), "Linked");
+      if (r) { s.discord = r; draw(true); }
+    };
+    if ($("#dc-test")) $("#dc-test").onclick = async () => { await run(() => api("POST", `/servers/${s.id}/discord/test`), "Sent. Look in your Discord channel."); draw(); };
+    if ($("#dc-un")) $("#dc-un").onclick = async () => { if (await run(() => api("DELETE", `/servers/${s.id}/discord`), "Unlinked")) { s.discord = null; draw(true); } };
+  };
+  await draw();
+  every(3000, () => { if (!document.activeElement || !document.activeElement.closest("#dc-token, #dc-link")) draw().catch(() => {}); });
 }
 
 // ---------- schedules ----------
@@ -1241,7 +1532,7 @@ async function pageStatus() {
     <div class="card"><h2>Server status</h2>
     ${r.servers.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Players</th><th>Version</th><th>Port</th></tr></thead><tbody>
       ${r.servers.map((x) => `<tr><td><b>${esc(x.name)}</b> <span class="badge ${x.edition}">${esc(x.edition)}</span></td><td>${badge(x.status === "running" ? "running" : x.status)}</td>
-      <td>${x.players}${x.max_players ? "/" + x.max_players : ""}</td><td>${esc(x.version)}</td><td class="mono">${x.port}${x.edition === "bedrock" ? "/udp" : ""}</td></tr>`).join("")}</tbody></table>`
+      <td>${x.edition === "bot" ? "-" : x.players}${x.max_players ? "/" + x.max_players : ""}</td><td>${esc(x.version)}</td><td class="mono">${x.port || "-"}${x.edition === "bedrock" ? "/udp" : ""}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">No servers are shown here yet. An admin can turn this on in each server's Config.</div>`}
     </div><p class="muted small" style="text-align:center"><a href="#/login">Sign in</a></p></div></div>`;
   setTimeout(() => { if (location.hash === "#/status") pageStatus(); }, 15000);

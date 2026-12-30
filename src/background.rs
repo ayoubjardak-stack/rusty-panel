@@ -34,24 +34,25 @@ async fn crash_supervisor(st: AppState, mut rx: mpsc::UnboundedReceiver<CrashEve
     while let Some((id, code)) = rx.recv().await {
         let Ok(cfg) = st.server(&id) else { continue };
         let rt = st.manager.get(&cfg);
+        let what = if cfg.edition == crate::store::Edition::Bot { "bot" } else { "server" };
         let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "none".into());
         if code.map(|c| cfg.ignored_codes().contains(&c)).unwrap_or(false) {
-            rt.emit("stop", format!("The server stopped on its own (exit code {shown})."));
+            rt.emit("stop", format!("The {what} stopped on its own (exit code {shown})."));
             continue;
         }
-        rt.emit("crash", format!("The server crashed (exit code {shown}).{}", if cfg.crash_detection { " Rusty Panel is restarting it." } else { "" }));
+        rt.emit("crash", format!("The {what} crashed (exit code {shown}).{}", if cfg.crash_detection { " Rusty Panel is restarting it." } else { "" }));
         if !cfg.crash_detection {
-            rt.push(format!("[Rusty Panel] The server stopped on its own (exit code {shown}). Crash detection is off, so it stays stopped."));
+            rt.push(format!("[Rusty Panel] The {what} stopped on its own (exit code {shown}). Crash detection is off, so it stays stopped."));
             continue;
         }
         let times = recent.entry(id.clone()).or_default();
         times.retain(|t| t.elapsed() < Duration::from_secs(600));
         if times.len() >= 3 {
-            rt.push("[Rusty Panel] The server crashed 3 times in 10 minutes, so Rusty Panel stopped restarting it. Check the console for the cause.");
+            rt.push(format!("[Rusty Panel] The {what} crashed 3 times in 10 minutes, so Rusty Panel stopped restarting it. Check the console for the cause."));
             continue;
         }
         times.push(Instant::now());
-        rt.push(format!("[Rusty Panel] The server crashed (exit code {shown}). Restarting it in 5 seconds..."));
+        rt.push(format!("[Rusty Panel] The {what} crashed (exit code {shown}). Restarting it in 5 seconds..."));
         let st2 = st.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -106,7 +107,7 @@ pub async fn run_job(st: &AppState, server_id: &str, job: &Schedule) {
     let rt = st.manager.get(&cfg);
     let dir = st.server_dir(server_id);
     rt.push(format!("[Rusty Panel] Schedule \"{}\": {}", job.name, job.action));
-    if job.warn && rt.status() == Status::Running && (job.action == "restart" || job.action == "stop") {
+    if job.warn && cfg.edition != crate::store::Edition::Bot && rt.status() == Status::Running && (job.action == "restart" || job.action == "stop") {
         let what = if job.action == "restart" { "restarting" } else { "stopping" };
         let _ = rt.send_command(&format!("say The server is {what} in 30 seconds")).await;
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -181,6 +182,10 @@ async fn log_cleaner(st: AppState) {
 }
 
 pub fn clean_logs(dir: &std::path::Path, days: u32) -> usize {
+    // A link could lead to another server's files.
+    if dir.is_symlink() {
+        return 0;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
     let limit = std::time::SystemTime::now() - Duration::from_secs(days as u64 * 86400);
     let mut n = 0;

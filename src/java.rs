@@ -61,7 +61,7 @@ pub fn auto(cfg: &ServerConfig) -> Option<u32> {
     match cfg.flavor.as_str() {
         // Proxies and non-Java servers use the image's own Java (25), the newest there is:
         // current Velocity builds need Java 25 (class file 69).
-        "pumpkin" | "bedrock" | "betteraltay" | "waterdogpe" | "velocity" => None,
+        "pumpkin" | "bedrock" | "betteraltay" | "pocketmine" | "waterdogpe" | "velocity" => None,
         _ => needed_for_minecraft(&cfg.version),
     }
 }
@@ -138,19 +138,16 @@ pub async fn ensure(major: u32, rt: &Runtime) -> Result<String> {
     Ok(exe.to_string_lossy().to_string())
 }
 
-/// Unpack a Temurin .tar.gz or .zip into java/<major>, dropping its top folder.
-pub fn unpack(archive: &Path, java_dir: &Path, major: u32) -> Result<()> {
-    let staging = java_dir.join(format!("{major}.part"));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging)?;
+/// Unpack a .tar.gz or .zip into `target`, leaving out its first `skip` folder levels.
+pub fn unpack_tree(archive: &Path, target: &Path, skip: usize) -> Result<()> {
+    if target.exists() {
+        std::fs::remove_dir_all(target)?;
     }
-    std::fs::create_dir_all(&staging)?;
+    std::fs::create_dir_all(target)?;
     let mut head = [0u8; 2];
     std::io::Read::read_exact(&mut std::fs::File::open(archive)?, &mut head)?;
     let strip = |p: &Path| -> Option<PathBuf> {
-        let mut c = p.components();
-        c.next()?;
-        let rest: PathBuf = c.collect();
+        let rest: PathBuf = p.components().skip(skip).collect();
         if rest.as_os_str().is_empty() || rest.components().any(|x| !matches!(x, std::path::Component::Normal(_))) {
             None
         } else {
@@ -163,7 +160,7 @@ pub fn unpack(archive: &Path, java_dir: &Path, major: u32) -> Result<()> {
             let mut e = z.by_index(i)?;
             let Some(name) = e.enclosed_name() else { continue };
             let Some(rel) = strip(&name) else { continue };
-            let out = staging.join(rel);
+            let out = target.join(rel);
             if e.is_dir() {
                 std::fs::create_dir_all(&out)?;
             } else {
@@ -180,13 +177,20 @@ pub fn unpack(archive: &Path, java_dir: &Path, major: u32) -> Result<()> {
             let mut e = e?;
             let path = e.path()?.to_path_buf();
             let Some(rel) = strip(&path) else { continue };
-            let out = staging.join(rel);
+            let out = target.join(rel);
             if let Some(p) = out.parent() {
                 std::fs::create_dir_all(p)?;
             }
             e.unpack(&out)?;
         }
     }
+    Ok(())
+}
+
+/// Unpack a Temurin .tar.gz or .zip into java/<major>, dropping its top folder.
+pub fn unpack(archive: &Path, java_dir: &Path, major: u32) -> Result<()> {
+    let staging = java_dir.join(format!("{major}.part"));
+    unpack_tree(archive, &staging, 1)?;
     if !java_exe(&staging).exists() {
         let _ = std::fs::remove_dir_all(&staging);
         return Err("the Java download had no bin/java in it".into());

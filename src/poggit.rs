@@ -1,30 +1,26 @@
-//! Poggit, the PocketMine plugin site, as a store for BetterAltay servers.
+//! Poggit, the PocketMine plugin site, as a store for PocketMine and BetterAltay servers.
 //!
-//! Poggit publishes its approved releases as JSON. BetterAltay runs plugins made
-//! for PocketMine API 3, so only releases that list an API 3 range are shown.
+//! Poggit publishes its approved releases as JSON. BetterAltay runs plugins made for
+//! PocketMine API 3 and PocketMine itself runs API 5, so only releases for that API are shown.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use crate::error::{ApiResult, AppError};
 
-static CACHE: Mutex<Option<(Instant, Vec<Value>)>> = Mutex::new(None);
+/// Poggit's whole list, as it came.
+static CACHE: Mutex<Option<(Instant, Arc<Value>)>> = Mutex::new(None);
 
 fn base() -> String {
     std::env::var("POGGIT_URL").unwrap_or_else(|_| "https://poggit.pmmp.io".into()).trim_end_matches('/').to_string()
 }
 
-/// True when one of the release's API ranges is for PocketMine 3.
-fn fits_api3(release: &Value) -> bool {
-    release["api"].as_array().is_some_and(|ranges| {
-        ranges.iter().any(|r| {
-            let from = r["from"].as_str().unwrap_or("");
-            let to = r["to"].as_str().unwrap_or("");
-            from.starts_with("3.") || (to.starts_with("3.") && !from.is_empty())
-        })
-    })
+/// True when one of the release's API ranges has this PocketMine API in it.
+fn fits_api(release: &Value, api: u32) -> bool {
+    let major = |v: &Value| v.as_str().and_then(|s| s.split('.').next()).and_then(|s| s.parse::<u32>().ok());
+    release["api"].as_array().is_some_and(|ranges| ranges.iter().any(|r| major(&r["from"]).is_some_and(|from| from <= api && major(&r["to"]).unwrap_or(from) >= api)))
 }
 
 fn safe_name(n: &str) -> bool {
@@ -32,11 +28,11 @@ fn safe_name(n: &str) -> bool {
 }
 
 /// Turn Poggit's release list into store items, newest release per plugin.
-pub fn parse_releases(list: &Value, base: &str) -> Vec<Value> {
+pub fn parse_releases(list: &Value, base: &str, api: u32) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for r in list.as_array().into_iter().flatten() {
         let name = r["name"].as_str().unwrap_or("");
-        if !safe_name(name) || !fits_api3(r) || out.iter().any(|x| x["id"] == name) {
+        if !safe_name(name) || !fits_api(r, api) || out.iter().any(|x| x["id"] == name) {
             continue;
         }
         let icon = r["icon_url"].as_str().filter(|u| u.starts_with("https://")).map(str::to_string);
@@ -57,27 +53,27 @@ pub fn parse_releases(list: &Value, base: &str) -> Vec<Value> {
     out
 }
 
-async fn all(http: &reqwest::Client) -> ApiResult<Vec<Value>> {
+async fn all(http: &reqwest::Client, api: u32) -> ApiResult<Vec<Value>> {
+    let base = base();
     if let Some((at, v)) = CACHE.lock().unwrap().as_ref() {
         if at.elapsed() < Duration::from_secs(6 * 3600) {
-            return Ok(v.clone());
+            return Ok(parse_releases(v, &base, api));
         }
     }
-    let base = base();
     let url = format!("{base}/releases.min.json?fields=name,version,artifact_url,api,tagline,icon_url,downloads,repo_name");
     let r = http.get(&url).timeout(Duration::from_secs(60)).send().await.map_err(|e| AppError::bad(format!("Couldn't reach Poggit ({e})")))?;
     if !r.status().is_success() {
         return Err(AppError::bad(format!("Poggit answered {}", r.status())));
     }
     let list: Value = r.json().await.map_err(|e| AppError::bad(format!("Poggit sent something unexpected ({e})")))?;
-    let items = parse_releases(&list, &base);
-    *CACHE.lock().unwrap() = Some((Instant::now(), items.clone()));
+    let items = parse_releases(&list, &base, api);
+    *CACHE.lock().unwrap() = Some((Instant::now(), Arc::new(list)));
     Ok(items)
 }
 
-pub async fn search(http: &reqwest::Client, q: &str, offset: u32) -> ApiResult<Value> {
+pub async fn search(http: &reqwest::Client, q: &str, offset: u32, api: u32) -> ApiResult<Value> {
     let q = q.trim().to_lowercase();
-    let hits: Vec<Value> = all(http)
+    let hits: Vec<Value> = all(http, api)
         .await?
         .into_iter()
         .filter(|i| q.is_empty() || i["title"].as_str().unwrap_or("").to_lowercase().contains(&q) || i["description"].as_str().unwrap_or("").to_lowercase().contains(&q))
@@ -91,12 +87,12 @@ pub async fn search(http: &reqwest::Client, q: &str, offset: u32) -> ApiResult<V
     Ok(json!({ "items": page, "total": total }))
 }
 
-/// Download the newest API 3 release of a plugin. Returns (file name, bytes).
-pub async fn download(http: &reqwest::Client, name: &str) -> ApiResult<(String, Vec<u8>)> {
+/// Download the newest release of a plugin for this API. Returns (file name, bytes).
+pub async fn download(http: &reqwest::Client, name: &str, api: u32) -> ApiResult<(String, Vec<u8>)> {
     if !safe_name(name) {
         return Err(AppError::bad("That isn't a Poggit plugin"));
     }
-    let item = all(http).await?.into_iter().find(|i| i["id"] == name).ok_or_else(|| AppError::bad("Poggit has no BetterAltay (API 3) version of that plugin"))?;
+    let item = all(http, api).await?.into_iter().find(|i| i["id"] == name).ok_or_else(|| AppError::bad(format!("Poggit has no version of that plugin for PocketMine API {api}")))?;
     let base = base();
     let artifact = item["artifact"].as_str().unwrap_or("").trim_end_matches('/');
     // Only download from Poggit itself.
@@ -120,7 +116,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_api3_newest_and_safe() {
+    fn keeps_the_right_api_newest_and_safe() {
         let list = json!([
             { "name": "EconomyAPI", "version": "5.7.2", "artifact_url": "https://poggit.pmmp.io/r/1", "api": [{ "from": "3.0.0", "to": "3.28.0" }], "tagline": "Money", "downloads": 900, "repo_name": "onebone/EconomyS", "icon_url": "https://x/i.png" },
             { "name": "EconomyAPI", "version": "5.7.1", "artifact_url": "https://poggit.pmmp.io/r/0", "api": [{ "from": "3.0.0", "to": "3.0.0" }], "downloads": 5 },
@@ -128,12 +124,15 @@ mod tests {
             { "name": "../evil", "version": "1", "artifact_url": "https://poggit.pmmp.io/r/3", "api": [{ "from": "3.0.0", "to": "3.1.0" }] },
             { "name": "Small", "version": "2", "artifact_url": "https://poggit.pmmp.io/r/4", "api": [{ "from": "3.5.0", "to": "4.0.0" }], "downloads": 10, "icon_url": "http://not-https" }
         ]);
-        let items = parse_releases(&list, "https://poggit.pmmp.io");
+        let items = parse_releases(&list, "https://poggit.pmmp.io", 3);
         let names: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["EconomyAPI", "Small"]);
         assert_eq!(items[0]["version"], "5.7.2");
         assert_eq!(items[0]["author"], "onebone");
         assert_eq!(items[0]["url"], "https://poggit.pmmp.io/p/EconomyAPI");
         assert!(items[1]["icon"].is_null());
+        // PocketMine itself runs API 5.
+        let five = parse_releases(&list, "https://poggit.pmmp.io", 5);
+        assert_eq!(five.iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["NewOnly"]);
     }
 }

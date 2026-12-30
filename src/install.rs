@@ -46,6 +46,7 @@ pub async fn versions(http: &reqwest::Client, flavor: &str) -> Result<Vec<String
             Ok(parse_paper_versions(&v).into_iter().filter(|x| crate::update::within(x, &max)).collect())
         }
         "bedrock" => Ok(vec!["latest".into()]),
+        lang if crate::bots::get(lang).is_some() => crate::bots::versions(http, lang).await,
         other => crate::flavors::versions(http, other).await,
     }
 }
@@ -399,6 +400,7 @@ pub fn install_uploaded(edition: crate::store::Edition, file: &Path, dir: &Path,
             set_properties(&dir.join("server.properties"), &[("server-port", port.to_string()), ("server-portv6", (port as u32 + 1).min(65535).to_string())])?;
             Ok(name.trim_start_matches("bedrock-server-").trim_end_matches(".zip").to_string())
         }
+        crate::store::Edition::Bot => Err("Bots take their files another way".into()),
         crate::store::Edition::Java => {
             let mut head = [0u8; 2];
             std::io::Read::read_exact(&mut std::fs::File::open(file)?, &mut head).map_err(|_| "That file is empty")?;
