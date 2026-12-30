@@ -529,13 +529,13 @@ x-casaos:
   index: /
   scheme: https
   port_map: "8000"
-  version: "1.2.0"
+  version: "1.2.1"
   update_at: "2026-12-30"
   release_notes:
     en_us: |-
-      Extensions for the panel that anyone can make. 1.1.0: bots in Python, Node.js, Rust and Go, a Velocity network template, a Discord link and PocketMine-MP.
+      A Docs link in the sidebar and a fix for players shown online after leaving. 1.2.0: extensions for the panel that anyone can make.
     en_US: |-
-      Extensions for the panel that anyone can make. 1.1.0: bots in Python, Node.js, Rust and Go, a Velocity network template, a Discord link and PocketMine-MP.
+      A Docs link in the sidebar and a fix for players shown online after leaving. 1.2.0: extensions for the panel that anyone can make.
   website: "https://rusty-panel.vercel.app"
   repo: "https://github.com/ayoubjardak-stack/rusty-panel"
   support: "https://github.com/ayoubjardak-stack/rusty-panel/issues"
