@@ -45,6 +45,7 @@ pub fn start(st: AppState) {
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             crate::discord::on_event(&st, &ev);
+            crate::extensions::on_event(&ev);
             let hooks: Vec<Webhook> = st.store.read(|d| d.settings.webhooks.clone());
             for hook in hooks.into_iter().filter(|h| h.wants(&ev)) {
                 let http = st.http.clone();

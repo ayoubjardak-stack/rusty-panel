@@ -1,0 +1,16 @@
+{
+  "api": 1,
+  "id": "player-greeter",
+  "name": "Player Greeter",
+  "version": "1.0.0",
+  "author": "Example",
+  "description": "Says hello to players when they join, counts their visits, and shows a tip in the chat now and then.",
+  "website": "",
+  "permissions": ["servers.read", "console.write"],
+  "settings": [
+    { "key": "firstTime", "label": "Message for a new player", "type": "text", "default": "Welcome {player}, it's your first time here!" },
+    { "key": "welcomeBack", "label": "Message for a player who comes back", "type": "text", "default": "Welcome back {player}, this is visit number {visits}." },
+    { "key": "tips", "label": "Tips", "type": "long", "default": "Be kind to each other.\nAsk an admin if you're stuck.", "help": "One tip per line. They are shown one after the other." },
+    { "key": "tipMinutes", "label": "Minutes between tips", "type": "number", "default": 0, "help": "0 turns the tips off." }
+  ]
+}

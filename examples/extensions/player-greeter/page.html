@@ -1,0 +1,41 @@
+<title>Player Greeter</title>
+<div id="list" class="muted">Loading...</div>
+<button id="clear" hidden>Clear all visits</button>
+
+<script>
+  // Names come from players, so always show them as text (textContent), never as HTML.
+  const el = (tag, text, className = "") => Object.assign(document.createElement(tag), { textContent: text, className });
+
+  async function draw() {
+    const servers = (await panel.call("visits")).filter((s) => s.players.length);
+    const box = document.querySelector("#list");
+    box.className = "";
+    box.replaceChildren(...(servers.length ? servers.map(card) : [el("p", "Nobody has joined yet. Visits show here from now on.", "muted")]));
+    document.querySelector("#clear").hidden = !servers.length || !(await panel.user).admin;
+  }
+
+  function card(server) {
+    const c = el("div", "", "card");
+    const table = el("table", "");
+    const head = table.createTHead().insertRow();
+    head.append(el("th", "Player"), el("th", "Visits"), el("th", "Last visit"));
+    const body = table.createTBody();
+    for (const p of server.players) {
+      const row = body.insertRow();
+      row.append(el("td", p.name), el("td", p.count), el("td", new Date(p.last * 1000).toLocaleString()));
+    }
+    c.append(el("h2", server.name), table);
+    return c;
+  }
+
+  let sure = false;
+  document.querySelector("#clear").onclick = async (e) => {
+    if (!sure) { sure = true; e.target.textContent = "Press again to clear everything"; return; }
+    sure = false;
+    e.target.textContent = "Clear all visits";
+    try { await panel.call("clear"); panel.toast("Visits cleared"); draw(); } catch (err) { panel.toast(err.message, true); }
+  };
+
+  draw();
+  setInterval(draw, 15000);
+</script>

@@ -128,6 +128,8 @@ const routes = [
   [/^#\/settings$/, pageSettings],
   [/^#\/account$/, pageAccount],
   [/^#\/audit$/, pageAudit],
+  [/^#\/extensions$/, pageExtensions],
+  [/^#\/extension\/([a-z0-9-]+)$/, pageExtension],
 ];
 
 async function router() {
@@ -158,6 +160,8 @@ async function shell(active, html) {
   const isBot = (s) => s.edition === "bot";
   const linkTo = (s) =>
     `<a href="#/server/${s.id}" class="${active === s.id ? "active" : ""}"><span class="dot ${s.status}"></span><span class="ellip">${esc(s.name)}</span></a>`;
+  try { state.extPages = (await api("GET", "/extensions/pages")).pages; } catch { state.extPages = []; }
+  const extLinks = state.extPages.map((x) => `<a href="#/extension/${esc(x.id)}" class="${active === "ext:" + x.id ? "active" : ""}">&#129513; <span class="ellip">${esc(x.name)}</span></a>`).join("");
   const serverLinks = state.servers.filter((s) => !isBot(s)).map(linkTo).join("");
   const botLinks = state.servers.filter(isBot).map(linkTo).join("");
   $("#app").innerHTML = `
@@ -169,8 +173,10 @@ async function shell(active, html) {
         <a href="#/dashboard" class="${active === "dashboard" ? "active" : ""}">&#9638; Dashboard</a>
         ${isAdmin() ? `<a href="#/users" class="${active === "users" ? "active" : ""}">&#9786; Users</a>
         <a href="#/settings" class="${active === "settings" ? "active" : ""}">&#9881; Panel settings</a>
+        <a href="#/extensions" class="${active === "extensions" ? "active" : ""}">&#129513; Extensions</a>
         <a href="#/audit" class="${active === "audit" ? "active" : ""}">&#128220; Audit log</a>` : ""}
         <a href="#/account" class="${active === "account" ? "active" : ""}">&#128273; My account</a>
+        ${extLinks ? `<div class="nav-title">From extensions</div>${extLinks}` : ""}
         <div class="nav-servers"><div class="nav-title">Servers</div>
           ${isAdmin() ? `<a href="#" id="nav-create">&#10133; Create new server</a><a href="#" id="nav-import">&#128229; Import a server</a><a href="#" id="nav-network">&#128279; Velocity network</a>` : ""}
           ${serverLinks || `<div class="muted small" style="padding:4px 22px">No servers yet</div>`}
@@ -1695,6 +1701,187 @@ async function pageSettings() {
   };
 }
 const catRow = (c) => `<tr><td><input class="n" value="${esc(c.name)}"></td><td><input class="d" value="${esc(c.description)}"></td><td><input class="r mono" value="${esc(c.repo)}" placeholder="owner/repo"></td><td class="actions"><button class="btn-sm" data-crm>&times;</button></td></tr>`;
+
+// ---------- extensions ----------
+const EXT_STATUS = { running: ["running", "Running"], starting: ["starting", "Starting"], restarting: ["starting", "Restarting"], off: ["stopped", "Off"] };
+const extIcon = (x) => (x.icon ? `<img class="addon-icon" src="/api/extensions/${esc(x.id)}/icon" alt="">` : phIcon(x.name, "addon-icon ph"));
+const tick = (attrs, on, text) => `<label class="check"><input type="checkbox" ${attrs} ${on ? "checked" : ""}> <span style="margin:0;color:var(--text)">${esc(text)}</span></label>`;
+
+async function pageExtensions() {
+  if (!isAdmin()) { location.hash = "#/"; return; }
+  clearPage();
+  await shell("extensions", `<div class="card"><div class="card-head"><h2>Extensions</h2>
+      <label class="btn btn-primary" style="margin:0">+ Add extension<input type="file" id="x-up" accept=".zip" hidden></label></div>
+      <p class="muted small" style="margin-top:0">Extensions add things to Rusty Panel itself. Other people make them, and each one can only do what you allow. Minecraft plugins and add-ons go in a server's Add-ons tab.</p>
+      <div id="x-list"></div></div>
+    <div class="card"><div class="card-head"><h2>Make your own</h2><a class="btn btn-sm" href="/api/extensions/example" download>Download the example</a></div>
+      <p class="muted small" style="margin:0">An extension is a .zip with some JavaScript in it. The example says hello to players and counts their visits. It works as it is, and GUIDE.md inside explains everything an extension can use.</p></div>`);
+  $("#crumb").textContent = "Extensions";
+  $("#x-up").onchange = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const fd = new FormData(); fd.append("file", file, file.name);
+    e.target.value = "";
+    const r = await run(() => api("POST", "/extensions/review", fd));
+    if (r) extReview(r);
+  };
+  await drawExtensions();
+  every(4000, () => { if (!$("#modal-root").innerHTML) drawExtensions().catch(() => {}); });
+}
+
+async function drawExtensions() {
+  const r = await api("GET", "/extensions");
+  const box = $("#x-list"); if (!box) return;
+  const row = (x) => {
+    const [cls, word] = EXT_STATUS[x.status] || EXT_STATUS.off;
+    const can = x.permissions.filter((p) => x.granted.includes(p.id)).map((p) => esc(p.name.toLowerCase())).join(", ");
+    return `<div class="addon-row x-row" data-id="${esc(x.id)}">${extIcon(x)}<div class="addon-main">
+        <div class="addon-name">${esc(x.name)} <span class="muted small">${esc(x.version)}${x.author ? " by " + esc(x.author) : ""}</span> <span class="badge ${cls}">${word}</span></div>
+        <div class="addon-desc">${esc(x.description)}</div>
+        <div class="muted small">Allowed: ${can || "nothing"}${x.memory ? ` &middot; ${fmtBytes(x.memory)}` : ""}</div>
+        ${x.error ? `<div class="note warn small x-error-note">${esc(x.error)}</div>` : ""}</div>
+      <label class="switch-row" style="margin:0" title="${x.enabled ? "Turn off" : "Turn on"}"><input type="checkbox" data-xon ${x.enabled ? "checked" : ""}><span class="switch"></span></label>
+      <div class="row">${x.page && x.enabled ? `<a class="btn btn-sm" href="#/extension/${esc(x.id)}">Open</a>` : ""}<button class="btn-sm" data-xset>Settings</button><button class="btn-sm" data-xlog>Log</button><button class="btn-sm btn-quiet" data-xrm>Remove</button></div></div>`;
+  };
+  box.innerHTML = (r.off ? `<div class="note warn small">Extensions are off for the whole panel (RUSTY_EXTENSIONS=off in Docker).</div>` : "")
+    + (r.extensions.length ? `<div class="addon-list">${r.extensions.map(row).join("")}</div>` : `<div class="empty">No extensions yet. Press Add extension and pick a .zip, or start from the example below.</div>`);
+  $$("[data-id]", box).forEach((el) => {
+    const x = r.extensions.find((e) => e.id === el.dataset.id);
+    $("[data-xon]", el).onchange = async (e) => {
+      const on = e.target.checked;
+      await run(() => api("PUT", "/extensions/" + x.id, { enabled: on }), `${x.name} is ${on ? "on" : "off"}`);
+      pageExtensions();
+    };
+    $("[data-xset]", el).onclick = () => extSettings(x);
+    $("[data-xlog]", el).onclick = () => extLog(x);
+    $("[data-xrm]", el).onclick = async () => {
+      if (!(await confirmBox("Remove " + x.name + "?", "Its settings and everything it saved are deleted too. To only stop it, turn it off instead.", "Remove"))) return;
+      await run(() => api("DELETE", "/extensions/" + x.id), "Removed"); pageExtensions();
+    };
+  });
+}
+
+// The permissions as tick boxes, and the servers the extension gets.
+function extRights(permissions, granted, all, servers, fresh = []) {
+  const perm = (p) => `<label class="x-perm"><input type="checkbox" name="perm" value="${esc(p.id)}" ${granted.includes(p.id) ? "checked" : ""}>
+    <div><b>${esc(p.name)}</b>${p.risky ? ` <span class="tag x-risky">Only if you trust it</span>` : ""}${fresh.includes(p.id) ? ` <span class="tag">New</span>` : ""}
+      <div class="muted small">${esc(p.note)}</div>${p.hosts.length ? `<div class="mono small">${p.hosts.map(esc).join(", ")}</div>` : ""}</div></label>`;
+  return (permissions.length ? `<div class="x-perms">${permissions.map(perm).join("")}</div>` : `<div class="note small">It asks for nothing: it can't see your servers or use the internet.</div>`)
+    + (permissions.some((p) => p.id !== "network") ? `<p style="margin:14px 0 6px"><b>On which servers?</b></p>${tick(`name="all"`, all, "All servers, also new ones")}
+      <div class="x-servers">${state.servers.map((s) => tick(`name="srv" value="${esc(s.id)}"`, servers.includes(s.id), s.name)).join("")}</div>` : "")
+    + `<div class="note warn small x-warn" style="display:none;margin:12px 0 0">It can read your console or files and also use the internet, so it could send what it reads to the websites above.</div>`;
+}
+function bindRights(m) {
+  const all = $("[name=all]", m), warn = $(".x-warn", m);
+  const ticked = (name) => $$(`[name=${name}]:checked`, m).map((c) => c.value);
+  const show = () => {
+    if (all) $(".x-servers", m).style.display = all.checked ? "none" : "";
+    const on = ticked("perm");
+    warn.style.display = on.includes("network") && (on.includes("files.read") || on.includes("console.read")) ? "" : "none";
+  };
+  $$("[name=perm],[name=all]", m).forEach((c) => c.addEventListener("change", show)); show();
+  return () => ({ granted: ticked("perm"), all_servers: !!(all && all.checked), servers: ticked("srv") });
+}
+
+// What an uploaded extension is and wants, before anything of it runs.
+function extReview(r) {
+  const u = r.update, noName = "someone who gave no name";
+  const m = modal(`<h2>${u ? "Update" : "Add"} ${esc(r.name)}?</h2>
+    <p class="muted small" style="margin-top:-6px">${esc(r.id)} &middot; ${u && u.version ? esc(u.version) + " to " : ""}${esc(r.version)} &middot; ${r.author ? "by " + esc(r.author) : "no author given"}${r.website ? ` &middot; <a href="${esc(r.website)}" target="_blank" rel="noopener noreferrer">${esc(r.website)}</a>` : ""}</p>
+    ${r.description ? `<p>${esc(r.description)}</p>` : ""}
+    ${u && u.author !== null && u.author !== r.author ? `<div class="note warn small">The version you have is by ${esc(u.author || noName)}, and this one is by ${esc(r.author || noName)}. If you go on, it takes over the old one's settings, secrets and storage.</div>` : ""}
+    <p style="margin:14px 0 6px"><b>It wants to:</b></p>
+    ${extRights(r.permissions, u ? [...u.granted, ...u.new] : r.permissions.map((p) => p.id), u ? u.all_servers : true, u ? u.servers : [], u ? [...u.new, ...(u.new_hosts.length ? ["network"] : [])] : [])}
+    <p class="muted small" style="margin-top:14px">Untick what you don't want to allow. Someone else wrote this and Rusty Panel hasn't checked it, so only add extensions from people you trust. It never gets your users, passwords, API keys or tokens, and it can't change files.</p>
+    <div class="modal-foot"><button data-close>Cancel</button><button class="btn-primary" id="x-ok">${u ? "Update" : "Add and turn on"}</button></div>`);
+  const rights = bindRights(m);
+  $("#x-ok", m).onclick = async () => {
+    const x = await run(() => api("POST", "/extensions/install", { token: r.token, ...rights() }), `${r.name} ${u ? "updated" : "added"}`);
+    if (!x) return;
+    await pageExtensions();
+    if (!u && x.fields.length) extSettings(x);
+  };
+}
+
+function extSettings(x) {
+  const field = (f) => {
+    const v = x.settings[f.key], n = `name="s:${esc(f.key)}"`;
+    const label = `<b>${esc(f.label)}</b>${f.help ? ` &nbsp;${esc(f.help)}` : ""}`;
+    if (f.type === "switch") return `<label class="switch-row"><input type="checkbox" ${n} ${v ? "checked" : ""}><span class="switch"></span><span style="margin:0">${label}</span></label>`;
+    const input = f.type === "long" ? `<textarea ${n} rows="4">\n${esc(v)}</textarea>`
+      : f.type === "choice" ? `<select ${n}>${f.options.map((o) => `<option ${o === v ? "selected" : ""} value="${esc(o)}">${esc(o)}</option>`).join("")}</select>`
+      : f.type === "secret" ? `<input type="password" autocomplete="new-password" ${n} placeholder="${v.set ? "Saved. Type here to change it." : "Not set"}">`
+      : `<input ${f.type === "number" ? `type="number" step="any"` : ""} ${n} value="${esc(v)}">`;
+    return `<label><span>${label}</span>${input}</label>`;
+  };
+  const m = modal(`<h2>${esc(x.name)}</h2><form id="xf">
+    ${x.fields.length ? x.fields.map(field).join("") : `<p class="muted small">This extension has no settings of its own.</p>`}
+    <h3 style="margin-top:20px">What it may do</h3>${extRights(x.permissions, x.granted, x.all_servers, x.servers)}
+    ${x.page ? `<h3 style="margin-top:20px">Its page</h3>${tick(`name="open"`, x.open_to_users, "Every user can open its page, not only admins")}` : ""}
+    <div class="modal-foot"><button type="button" data-close>Cancel</button><button class="btn-primary">Save</button></div></form>`);
+  const rights = bindRights(m);
+  $("#xf", m).onsubmit = async (e) => {
+    e.preventDefault();
+    const els = e.target.elements, settings = {};
+    for (const f of x.fields) {
+      const el = els["s:" + f.key];
+      if (f.type === "secret" && !el.value) continue;
+      settings[f.key] = f.type === "switch" ? el.checked : f.type === "number" ? Number(el.value) || 0 : el.value;
+    }
+    const body = { settings, ...rights() };
+    if (x.page) body.open_to_users = els.open.checked;
+    if (await run(() => api("PUT", "/extensions/" + x.id, body), "Saved")) pageExtensions();
+  };
+}
+
+async function extLog(x) {
+  const m = modal(`<h2>${esc(x.name)}: log</h2><div class="console x-log" id="x-log"></div>
+    <div class="modal-foot" style="margin-top:14px">${x.enabled ? `<button id="x-re">Restart it</button>` : ""}<button class="btn-primary" data-close>Close</button></div>`, { wide: true });
+  const box = $("#x-log", m);
+  let last = null;
+  const draw = async () => {
+    const { lines } = await api("GET", `/extensions/${x.id}/log`);
+    const text = JSON.stringify(lines);
+    if (text === last || !box.isConnected) return;
+    const atEnd = last === null || box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+    last = text;
+    box.innerHTML = lines.map((l) => `<div class="x-${esc(l.level)}"><span class="muted">${esc(new Date(l.time * 1000).toLocaleTimeString())}</span> ${esc(l.text)}</div>`).join("") || `<div class="muted">Nothing yet.</div>`;
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  };
+  await run(draw);
+  const timer = setInterval(() => (box.isConnected ? draw().catch(() => {}) : clearInterval(timer)), 2000);
+  if ($("#x-re", m)) $("#x-re", m).onclick = () => run(() => api("POST", `/extensions/${x.id}/restart`), "Restarted");
+}
+
+// An extension's own page. It runs in a locked frame and can only send messages to this page,
+// which passes them on to that one extension.
+async function pageExtension(id) {
+  await shell("ext:" + id, `<div class="x-from muted small" id="x-from"></div><iframe id="x-frame" class="x-frame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>`);
+  const x = state.extPages.find((p) => p.id === id);
+  $("#crumb").textContent = x ? x.name : "Extension";
+  const frame = $("#x-frame");
+  if (!x) { $("#x-from").remove(); frame.outerHTML = `<div class="card"><div class="empty">This page isn't there. The extension may be off or removed.</div></div>`; return; }
+  $("#x-from").textContent = `This page is from the extension ${x.name}${x.author ? " by " + x.author : ""}, not from Rusty Panel. Don't type your panel password here.`;
+  frame.title = x.name;
+  const answer = (m) => frame.contentWindow && frame.contentWindow.postMessage({ rustyPanel: 1, ...m }, "*");
+  let busy = 0;
+  const listen = async (e) => {
+    if (!frame.isConnected) return window.removeEventListener("message", listen);
+    if (e.source !== frame.contentWindow || !e.data || e.data.rustyPanel !== 1) return;
+    const m = e.data;
+    if (m.t === "ready") answer({ t: "hello", user: { name: state.me.username, admin: isAdmin() } });
+    else if (m.t === "size") frame.style.height = Math.min(20000, Math.max(200, Number(m.height) || 0)) + "px";
+    else if (m.t === "toast") { if ($$("#toasts .toast").length < 4) toast(`${x.name}: ${String(m.text).slice(0, 200)}`, !!m.error); }
+    else if (m.t === "call") {
+      if (busy >= 20) return answer({ t: "answer", n: m.n, err: "Too many calls at once" });
+      busy++;
+      try { answer({ t: "answer", n: m.n, ok: (await api("POST", `/extensions/${id}/call`, { name: String(m.name), data: m.data ?? null })).ok }); }
+      catch (err) { answer({ t: "answer", n: m.n, err: err.message }); }
+      finally { busy--; }
+    }
+  };
+  window.addEventListener("message", listen);
+  frame.src = `/api/extensions/${id}/page`;
+}
 
 // ---------- account ----------
 async function pageAccount() {

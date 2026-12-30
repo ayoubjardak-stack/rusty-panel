@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 (2026-12-30)
+
+- **Extensions.** Rusty Panel itself can now be extended, by anyone. An extension is a .zip with some JavaScript: it can greet players, react when a server crashes, run things on a timer, talk to a website, and add its own page to the panel's menu. Admins add them on the new **Extensions** page, turn them on or off, change their settings, see their log and remove them.
+  - Before one is added, the panel shows what it wants to do (see servers, read the console, send commands, start and stop, make backups, read files, use named websites). You choose what to allow and on which servers, and can change that later. An update that wants more shows it first.
+  - Each extension runs in a process of its own with no files, no network and no programs. If it crashes, hangs or uses too much memory, the panel and the servers go on, and after three crashes it's turned off.
+  - Extensions never get users, passwords, API keys, tokens, bots' secrets or the panel's settings, and they can't change files. What they do is in the audit log.
+  - **Make your own:** download the example from the Extensions page, or read [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
+  - Extensions are kept in the data folder, so they stay when you update the panel. `RUSTY_EXTENSIONS=off` starts the panel without them.
+
 ## 1.1.0 (2026-12-30)
 
 - **Bots.** Rusty Panel now runs bots next to your Minecraft servers: Python, Node.js (JavaScript or TypeScript), Rust, Go, Java (.jar) and any other Linux program or script. Upload a .zip or the files, or start from a small Discord bot that works. Libraries are installed and Rust and Go projects are built for you.

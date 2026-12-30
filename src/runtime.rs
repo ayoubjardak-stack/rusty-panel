@@ -142,6 +142,8 @@ impl Runtime {
     /// Add a line to the console, and act on what it says: joins, leaves and chat.
     pub fn push(&self, line: impl Into<String>) {
         let line = self.show(line);
+        let id = self.who.lock().unwrap().0.clone();
+        crate::extensions::on_console(&id, &line);
         let edition = *self.edition.lock().unwrap();
         if edition == Edition::Bedrock && line.contains("Player connected: ") {
             if let (Some((name, xuid)), Some(dir)) = (crate::ops::xuid_from_line(&line), self.dir.lock().unwrap().clone()) {
@@ -150,6 +152,7 @@ impl Runtime {
         }
         if let Some((name, text)) = parse_chat_line(&line, edition) {
             self.emit("chat", crate::discord::chat_text(&name, &text));
+            crate::extensions::on_chat(&id, &name, &text);
         } else if let Some(change) = parse_player_line(&line, edition) {
             let mut p = self.players.lock().unwrap();
             match change {

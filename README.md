@@ -38,6 +38,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
   - An **Installed** tab with each add-on's icon, real name (from its language file, without colour codes) and version, the behavior and resource halves shown as one add-on, and tick boxes to remove several at once.
 - **Update Center**: change the Java version, get the newest Bedrock server, or upload server files yourself (a Bedrock server zip from minecraft.net, or any server jar).
 - **Config**: name, port, memory, Java arguments, start command, stop command, autostart delay, shutdown timeout, ignored crash exit codes, old log cleanup, auto start, crash detection, total player count, public status page and a `server.properties` editor.
+- **Extensions**: add things to the panel itself, made by anyone, and allow each one only what you want. See [Extensions](#extensions).
 - **Webhooks**: messages in Discord, or any app that takes JSON webhooks, when a server starts, stops, crashes, makes a backup or gets updated, or a player joins or leaves. Each webhook can be for some servers or all, and has a Test button.
 - **Import a server**: bring in a server you already have, like one from Crafty, from a zip of its folder or from a folder you copy into `data` next to `docker-compose.yml`.
 - **Clone a server**: copy a stopped server with its worlds, config and schedules onto a new port.
@@ -139,6 +140,7 @@ Settings come from environment variables:
 | --- | --- | --- |
 | `RUSTY_PORT` | `8000` | Port for the web panel |
 | `RUSTY_DATA` | `./data` | Folder for servers, backups and `panel.json` |
+| `RUSTY_EXTENSIONS` | `on` | `off` starts the panel with every extension off |
 | `JAVA_BIN` | `java` | The Java program used to run Java servers |
 
 For bots, install Python 3 (with venv) for Python bots and a C compiler (`gcc`) for Rust ones. Bots are kept in their own folder on Linux only.
@@ -211,6 +213,18 @@ The panel signs in to Discord with a bot that you own. Nothing goes through anot
 You choose what is sent: game chat, Discord messages in the game, joins and leaves, and starts, stops and crashes. `!status` in the channel shows if the server is on and who's playing. Players can't ping people or roles in your Discord from the game.
 
 The token is stored in `panel.json` and never shown again. Only admins can set up the link. Mojang's Bedrock server doesn't print chat in its console, so on Bedrock the link shows joins, leaves and status, and Discord messages in the game, but not game chat in Discord. Behind a Velocity proxy, link the Paper servers for chat.
+
+## Extensions
+
+Extensions add things to Rusty Panel itself, like greeting players, reacting to a crash, or a page with statistics. They aren't Minecraft plugins: those go in a server's **Add-ons** tab.
+
+**Add one:** open **Extensions** (admins only), press **Add extension** and pick its .zip. The panel shows what it wants to do. Untick what you don't want to allow, pick the servers it gets, and press **Add and turn on**. Its settings, log, on/off switch and **Remove** are on the same page. To update it, add the new .zip.
+
+**Make one:** press **Download the example** on the same page and change it, or read [docs/EXTENSIONS.md](docs/EXTENSIONS.md). The example's files are in [examples/extensions/player-greeter](examples/extensions/player-greeter). You only need some JavaScript.
+
+**Is it safe?** An extension is someone else's program, so only add ones from people you trust. Each one runs in its own locked process and can only ask the panel for what you allowed. It never gets users, passwords, API keys, tokens, bots' secrets or the panel's settings, and it can't change files. Still, one that may send console commands can do anything on that server that the console can, and one that may read files can see passwords in plugin settings.
+
+Set `RUSTY_EXTENSIONS=off` to start the panel with all extensions off. Extensions can't reach your home network; to allow one address there, set `RUSTY_EXTENSION_LOCAL_HOSTS=name.example.com` (commas between several).
 
 ## Java
 

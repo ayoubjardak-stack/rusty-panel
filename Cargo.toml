@@ -1,6 +1,6 @@
 [package]
 name = "rusty-panel"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Rusty Panel: a web panel for running Minecraft Java and Bedrock servers, and bots"
 license = "MIT"
@@ -39,6 +39,7 @@ hyper-util = { version = "0.1", features = ["server", "server-auto", "tokio", "s
 libc = "0.2"
 toml_edit = "0.23"
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+rquickjs = { version = "0.15", features = ["loader"] }
 
 [dev-dependencies]
 tempfile = "3"

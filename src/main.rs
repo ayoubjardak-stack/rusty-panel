@@ -12,6 +12,7 @@ mod curseforge;
 mod discord;
 mod error;
 mod events;
+mod extensions;
 mod files;
 mod flavors;
 mod install;
@@ -150,6 +151,17 @@ pub fn router(state: AppState) -> Router {
         .route("/me/keys/{kid}", axum::routing::delete(auth::delete_key))
         .route("/permissions", get(auth::permissions))
         .route("/import", get(api::import_sources).post(api::import_server))
+        .route("/extensions", get(extensions::http::list))
+        .route("/extensions/review", post(extensions::http::review).layer(DefaultBodyLimit::max(extensions::http::MAX_UPLOAD)))
+        .route("/extensions/install", post(extensions::http::install))
+        .route("/extensions/example", get(extensions::http::example))
+        .route("/extensions/pages", get(extensions::http::pages))
+        .route("/extensions/{id}", put(extensions::http::change).delete(extensions::http::remove))
+        .route("/extensions/{id}/restart", post(extensions::http::restart))
+        .route("/extensions/{id}/log", get(extensions::http::log))
+        .route("/extensions/{id}/icon", get(extensions::http::icon))
+        .route("/extensions/{id}/page", get(extensions::http::page))
+        .route("/extensions/{id}/call", post(extensions::http::ask).layer(DefaultBodyLimit::max(256 * 1024)))
         .route("/networks", get(network::options).post(network::create))
         .route("/discord", get(discord::status).put(discord::save_token))
         .route("/servers/{id}/discord", put(discord::link).delete(discord::unlink))
@@ -200,7 +212,11 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn_with_state(state.clone(), audit_layer));
 
     Router::new()
-        .route("/", asset!("index.html", "text/html; charset=utf-8"))
+        .route("/", get(|| async {
+            // Frames are for extensions' pages, and those can only show something from the panel itself.
+            let rules = [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache"), (header::CONTENT_SECURITY_POLICY, "frame-src 'self'")];
+            (rules, include_str!("../web/index.html")).into_response()
+        }))
         .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))
         .route("/style.css", asset!("style.css", "text/css; charset=utf-8"))
         .route("/logo.svg", asset!("logo.svg", "image/svg+xml"))
@@ -376,8 +392,17 @@ async fn dispatch(req: axum::extract::Request) -> axum::response::Response {
     }
 }
 
+fn main() {
+    // Each extension runs in a process of its own: this same program, started another way.
+    match std::env::args().nth(1).as_deref() {
+        Some(extensions::host::ARG) => extensions::host::run(),
+        Some(extensions::host::PROBE_ARG) => extensions::host::probe(),
+        _ => panel(),
+    }
+}
+
 #[tokio::main]
-async fn main() {
+async fn panel() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     let data_dir = PathBuf::from(std::env::var("RUSTY_DATA").unwrap_or_else(|_| "./data".into()));
     let port: u16 = std::env::var("RUSTY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8000);
@@ -445,6 +470,7 @@ async fn main() {
     background::start(state.clone(), crash_rx);
     events::start(state.clone());
     discord::start(state.clone());
+    extensions::start_all(&state);
 
     // Start servers that are set to start with the panel, each after its own delay.
     for cfg in state.store.read(|d| d.servers.clone()).into_iter().filter(|s| s.auto_start) {

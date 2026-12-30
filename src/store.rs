@@ -399,6 +399,36 @@ pub struct Data {
     pub servers: Vec<ServerConfig>,
     #[serde(default)]
     pub settings: Settings,
+    #[serde(default)]
+    pub extensions: Vec<ExtensionState>,
+}
+
+/// An installed extension: what the owner decided about it. Its files are in data/extensions/<id>.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub struct ExtensionState {
+    pub id: String,
+    pub enabled: bool,
+    /// Permissions the owner allowed, see extensions::package::PERMISSIONS.
+    #[serde(default)]
+    pub granted: Vec<String>,
+    /// Websites the owner allowed.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    /// Every server, also ones made later. Otherwise only `servers`.
+    #[serde(default)]
+    pub all_servers: bool,
+    #[serde(default)]
+    pub servers: Vec<String>,
+    /// The extension's own settings, as the owner filled them in.
+    #[serde(default)]
+    pub settings: serde_json::Map<String, serde_json::Value>,
+    /// Normal users can open its page too, not only admins.
+    #[serde(default)]
+    pub open_to_users: bool,
+    pub installed: i64,
+    /// Why Rusty Panel turned it off, if it did.
+    #[serde(default)]
+    pub error: String,
 }
 
 pub struct Store {

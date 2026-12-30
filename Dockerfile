@@ -8,6 +8,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY web ./web
+COPY docs ./docs
+COPY examples ./examples
 # Downloaded crates and compiled parts are kept between builds (cache mounts), so an update
 # only compiles Rusty Panel itself instead of every library again.
 # The optional "ca" secret is only for building behind a company proxy; normal builds skip it.

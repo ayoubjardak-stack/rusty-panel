@@ -117,6 +117,13 @@ pub fn available() -> bool {
     false
 }
 
+/// Shut this process out of every file, for good. Used by the program extensions run in.
+/// Does nothing where Landlock isn't available.
+#[cfg(target_os = "linux")]
+pub fn shut_out() -> std::io::Result<()> {
+    if available() { sys::enter(&sys::create()?) } else { Ok(()) }
+}
+
 /// Limit the command to `access`. Does nothing where Landlock isn't available.
 pub fn limit(cmd: &mut Command, access: &Access) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
