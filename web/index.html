@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Rusty Panel</title>
   <link rel="icon" href="/rusty-panel-icon.svg?v=2" type="image/svg+xml">
   <link rel="icon" href="/icon-192.png?v=2" type="image/png" sizes="192x192">
@@ -10,9 +10,10 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <div id="busy"></div>
   <div id="app"><div class="center-page"><div class="spinner"></div></div></div>
   <div id="modal-root"></div>
-  <div id="toasts"></div>
+  <div id="toasts" aria-live="polite"></div>
   <script src="/app.js"></script>
 </body>
 </html>

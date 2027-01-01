@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.0 (2027-01-01)
+
+- **A new look for the whole panel.** Every page, window and menu is redrawn, in the dark and the light theme. Everything the panel could do before is still there.
+  - **Dashboard:** each server shows its type, status, players, CPU and memory in one clear row. With more than six servers there's a box to find one. Import is a button here too.
+  - **A server's page:** uptime, CPU, memory, players and the address (with a Copy button) are in one strip, so the Terminal starts near the top. **How to join** opens in a window. Clone, Start all and Stop all are in the **...** menu.
+  - **Config:** settings are in groups with the help under each box, and the Save bar stays in view and says when something isn't saved. server.properties has a box to find a setting, and true/false settings are lists.
+  - **Files:** drop files anywhere on the list to upload them. The editor is bigger, says when a file isn't saved yet, and asks before it closes with changes.
+  - **Metrics:** point at a chart to see the value at that moment.
+  - **Panel settings** has a list of its parts beside it on wide screens.
+- **Made for phones.** The menu slides in from the side, tables turn into cards, windows open from the bottom and nothing runs off the screen.
+- Any accent colour stays readable: the words on buttons and the links adjust to it.
+- Works better with a keyboard and a screen reader: Escape closes windows and menus, and buttons with only an icon have names.
+- The Copy buttons also work when the panel is opened over plain http.
+- Fixed: the first-time disclaimer had no background of its own. The on/off switches for webhooks were drawn wrong. A page that was still loading could cover the page you had gone to.
+
 ## 1.2.1 (2026-12-30)
 
 - **The license is now the GNU GPL version 3 only** (GPL-3.0-only) instead of MIT. [LICENSE](LICENSE) has the full text. Panel settings > About links to the source code on GitHub, and the first-time disclaimer says GPLv3, so everyone sees it once more.

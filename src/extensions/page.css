@@ -1,13 +1,14 @@
-:root { --bg: #181a28; --panel: #222437; --panel-2: #2a2d45; --line: #34385a; --text: #e6e7f0; --muted: #9a9cb8; --green: #4caf7a; --red: #e05561; --yellow: #e2b340; font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
-[data-theme=light] { --bg: #f3f4f8; --panel: #ffffff; --panel-2: #eef0f6; --line: #dcdfea; --text: #1f2133; --muted: #6b6f88; }
+:root { --bg: #0e1016; --panel: #171a23; --panel-2: #212532; --line: #2a2f3e; --text: #e9ebf3; --muted: #9ca4b8; --green: #4fc68d; --red: #f4717c; --yellow: #e8bb5c; color-scheme: dark; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+[data-theme=light] { --bg: #f3f4f8; --panel: #ffffff; --panel-2: #edeff5; --line: #dfe2ea; --text: #1a1e2b; --muted: #5b6377; --green: #137a48; --red: #c22f3d; --yellow: #855c00; color-scheme: light; }
 * { box-sizing: border-box; }
-html { background: var(--bg); color: var(--text); font-size: 14px; }
+html { background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.5; }
 body { margin: 0; }
 h1, h2, h3 { margin: 0 0 12px; font-weight: 600; } h1 { font-size: 22px; } h2 { font-size: 17px; } h3 { font-size: 15px; }
 a { color: var(--accent); }
-.muted { color: var(--muted); } .small { font-size: 12px; }
+.muted { color: var(--muted); } .small { font-size: 13px; }
 code, pre, .mono { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 22px 24px; margin-bottom: 20px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; margin-bottom: 20px; }
+@media (max-width: 600px) { .card { padding: 16px; } table { display: block; overflow-x: auto; } }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
 button:hover { border-color: var(--accent); } button.primary { background: var(--accent); border-color: var(--accent); color: #fff; } button:disabled { opacity: .5; cursor: default; }

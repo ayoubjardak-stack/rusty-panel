@@ -41,7 +41,7 @@ A web panel for running Minecraft servers, written in Rust. It runs **Java** and
 - **Extensions**: add things to the panel itself, made by anyone, and allow each one only what you want. See [Extensions](#extensions).
 - **Webhooks**: messages in Discord, or any app that takes JSON webhooks, when a server starts, stops, crashes, makes a backup or gets updated, or a player joins or leaves. Each webhook can be for some servers or all, and has a Test button.
 - **Import a server**: bring in a server you already have, like one from Crafty, from a zip of its folder or from a folder you copy into `data` next to `docker-compose.yml`.
-- **Clone a server**: copy a stopped server with its worlds, config and schedules onto a new port.
+- **Clone a server** (in the **...** menu of its page): copy a stopped server with its worlds, config and schedules onto a new port.
 - **Audit log**: who signed in, started, stopped, sent commands, changed files, config, users or settings, and when.
 - **Two-factor sign-in**: codes from an authenticator app, with one-time recovery codes. Too many wrong tries pause sign-in for that user for 10 minutes.
 - **API keys**: let scripts and bots use the panel's API with `Authorization: Bearer <key>`.
@@ -163,7 +163,7 @@ For bots, install Python 3 (with venv) for Python bots and a C compiler (`gcc`) 
 
 ## Velocity network
 
-Press **Velocity network** in the sidebar or on the dashboard. Rusty Panel then:
+Press **Velocity network** on the dashboard, or under the **+** next to Servers in the menu. Rusty Panel then:
 
 1. Downloads Velocity and two Paper servers (named Network, Lobby and Survival unless you change them).
 2. Installs the plugins you tick, from Modrinth. LuckPerms, Maintenance, ViaVersion, ViaBackwards, EssentialsX, WorldEdit, WorldGuard and CoreProtect are ticked for you; Chunky is there too.
